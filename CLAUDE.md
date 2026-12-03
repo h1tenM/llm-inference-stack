@@ -17,6 +17,7 @@ As of 2026-12-03:
 - **Local run:** `docker compose up --build -d` runs Redis + gateway + fake worker (SETUP.md §9). Not yet: sidecar, dashboard, `k8s/` manifests, HPA, load test.
 - **Key check:** `python3 scripts/test_api_key.py sk-... [--url ...] [--other-key ...]` runs 9 PASS/FAIL checks against a gateway (standard library only, so it runs on the laptops too).
 - **Renamed 2026-12-03** from `chindian-infrence` to `llm-inference-stack` (files, GitHub repo `h1tenM/llm-inference-stack`, Compose project). GitHub redirects the old URL. Older clones should run `git remote set-url origin https://github.com/h1tenM/llm-inference-stack.git`.
+- **On GitHub:** the docs are on `main`. The code is in four open PRs, each with a review requested from QuestionableJay. Merge them in order: #1 `shared/`, #2 gateway, #3 fake worker + Compose, #4 `scripts/test_api_key.py`.
 - Update this section as milestones land.
 
 ## Context from the planning conversation
@@ -80,3 +81,4 @@ As of 2026-12-03:
 - Wants things **realistic and simple**. Push back on over-engineering.
 - Docs should be **human-readable**. `docs/DESIGN.md` and `SETUP.md` are the project's source of truth.
 - Don't commit or push unless asked.
+- **No AI attribution anywhere in the repo:** no `Co-Authored-By: Claude` trailer in commits, no "Generated with Claude Code" line in PR descriptions or comments, no credit lines in files.

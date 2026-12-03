@@ -1,0 +1,13 @@
+# Fake worker (no model). Build from the repo root:
+#   docker build -f worker/Dockerfile.fake -t llm-fake-worker .
+FROM python:3.12-slim
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+
+RUN pip install --no-cache-dir redis==8.2.0 pydantic==2.14.4
+
+COPY shared/ shared/
+COPY worker/fake_worker.py worker/fake_worker.py
+
+CMD ["python", "-m", "worker.fake_worker"]

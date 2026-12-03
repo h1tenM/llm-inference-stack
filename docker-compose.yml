@@ -1,0 +1,50 @@
+# Local run of the whole system (minus Kubernetes and the HPA).
+#   docker compose up --build -d     start everything (rebuilds after code changes)
+#   docker compose logs -f gateway   watch the gateway's logs
+#   docker compose down              stop (data stays in the redis-data volume)
+#
+# Open http://localhost:8000 (in VS Code: Ports tab -> forward 8000).
+
+# Project name, fixed so containers and volumes are named llm-inference-stack-* whatever the folder is called.
+name: llm-inference-stack
+
+services:
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data   # redis:7 saves snapshots here, so data survives restarts
+    # No published port: only the other containers need it.
+    # Debug with: docker compose exec redis redis-cli
+
+  gateway:
+    build:
+      context: .                     # repo root, so the image can include shared/
+      dockerfile: gateway/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0   # "redis" is the service name above
+      REQUEST_TIMEOUT_S: "120"
+    depends_on:
+      - redis
+
+  # Echo replies, no model. Swap for the real worker once worker/Dockerfile exists.
+  # Try several: docker compose up -d --scale fake-worker=3
+  fake-worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile.fake
+    restart: unless-stopped
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      MODEL: smollm2-135m               # takes jobs from queue:jobs:smollm2-135m
+      FAKE_DELAY_S: "1"
+    depends_on:
+      - redis
+
+  # Later: worker (real model), metrics sidecar, dashboard.
+
+volumes:
+  redis-data:

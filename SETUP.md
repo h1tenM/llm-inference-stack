@@ -2,7 +2,7 @@
 
 Goal: each of us has our own GCP VM and edits code on it from VS Code on our laptop (Mac or Windows), with no browser SSH. The VM runs Docker and a single-node Kubernetes cluster.
 
-Steps 1–5 run **on your laptop**. Steps 6–9 run **on the VM** (in the VS Code terminal once you're connected).
+Steps 1–5 run **on your laptop**. Steps 6–10 run **on the VM** (in the VS Code terminal once you're connected).
 
 > **Windows note:** use **PowerShell**. Multi-line commands below use `\` at the end of a line. In PowerShell, replace it with a backtick `` ` ``, or put the whole command on one line.
 
@@ -37,7 +37,7 @@ gcloud compute instances create llm-dev \
   --tags=llm-node
 ```
 
-- `e2-standard-4` (4 vCPU, 16 GB) is plenty for development. Resize it for the load-test demo (step 10).
+- `e2-standard-4` (4 vCPU, 16 GB) is plenty for development. Resize it for the load-test demo (step 11).
 - 50 GB of disk leaves room for torch-based Docker images, which are big.
 
 Open the two ports our services use (gateway 30080, dashboard 30090):
@@ -110,8 +110,8 @@ In VS Code:
 ```bash
 sudo apt-get update && sudo apt-get install -y git python3-venv python3-pip gh
 gh auth login          # pick GitHub.com → HTTPS → log in with browser/device code
-gh repo clone <owner>/chindian-infrence
-cd chindian-infrence
+gh repo clone <owner>/llm-inference-stack
+cd llm-inference-stack
 ```
 
 **Claude Code on the VM** (it reads `CLAUDE.md` automatically):
@@ -155,8 +155,8 @@ grep SystemdCgroup /etc/containerd/config.toml     # must say: true
 sudo systemctl restart containerd
 
 # 8c. kubeadm, kubelet, kubectl
-# Set this to the current stable minor version from https://kubernetes.io/releases/
-K8S=v1.34
+# We both use v1.37 (stable as of Dec 2026) so our clusters match.
+K8S=v1.37
 sudo apt-get install -y apt-transport-https ca-certificates curl gpg
 sudo mkdir -p -m 755 /etc/apt/keyrings
 curl -fsSL https://pkgs.k8s.io/core:/stable:/$K8S/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
@@ -189,22 +189,42 @@ kubectl get pods -A            # everything Running
 kubectl top nodes              # shows CPU/memory (metrics-server works)
 ```
 
-## 9. Getting our images into the cluster
+## 9. Running locally with Docker Compose
+
+Before Kubernetes, run the app with Docker Compose. From the repo root:
+```bash
+docker compose up --build -d      # start Redis + gateway + fake worker (rebuild after code changes)
+docker compose ps                 # all should be "Up"
+docker compose logs -f gateway    # watch logs (Ctrl+C to stop watching)
+docker compose exec redis redis-cli   # look inside Redis
+docker compose down               # stop; data stays in the redis-data volume
+```
+Open the web page from your laptop: in VS Code, **Ports** tab (next to Terminal) → **Forward a Port** → `8000`, then browse to http://localhost:8000. Sign up, create an API key, and try the API from the VM terminal:
+```bash
+KEY=sk-...   # the key the page showed you
+curl -s localhost:8000/v1/chat -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{"message": "hello"}'
+```
+The containers have `restart: unless-stopped`, so they come back by themselves after the VM restarts (Docker starts at boot).
+
+## 10. Getting our images into the cluster
+
+The four images we push, and what's in each, are listed in `docs/DESIGN.md` §6. Every Dockerfile copies `shared/`, so **build from the repo root** with `-f`.
 
 **Normal way (Docker Hub):**
 ```bash
 TAG=$(git rev-parse --short HEAD)
-docker build -t <dockerhub-user>/llm-worker:$TAG worker/
-docker push <dockerhub-user>/llm-worker:$TAG
-# then set that image tag in k8s/worker.yaml and run: kubectl apply -f k8s/
+docker build -f gateway/Dockerfile -t <dockerhub-user>/llm-gateway:$TAG .
+docker push <dockerhub-user>/llm-gateway:$TAG
+# same for worker, sidecar, dashboard; then set the tag in k8s/*.yaml and run: kubectl apply -f k8s/
 ```
 
 **Shortcut without pushing** (single node only): build with Docker, then copy the image into Kubernetes' containerd. In the manifest, set `imagePullPolicy: IfNotPresent`.
 ```bash
-docker save <dockerhub-user>/llm-worker:$TAG | sudo ctr -n k8s.io images import -
+docker save <dockerhub-user>/llm-gateway:$TAG | sudo ctr -n k8s.io images import -
 ```
 
-## 10. Day-to-day
+## 11. Day-to-day
 
 ```bash
 # from your laptop

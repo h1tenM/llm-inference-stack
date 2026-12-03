@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}API keys · llm-inference-stack{% endblock %}
+
+{% macro model_select(selected, form_id=None) %}
+  <select name="model" {% if form_id %}form="{{ form_id }}"{% endif %} required>
+    {% for name, hf_id in models.items() %}
+      <option value="{{ name }}" {% if name == selected %}selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select>
+{% endmacro %}
+
+{% block content %}
+
+{% if new_key %}
+<section class="card success">
+  <h2>Key "{{ new_key_name }}" created</h2>
+  <p>Copy it now. <strong>You won't be able to see it again.</strong></p>
+  <input class="secret" value="{{ new_key }}" readonly onfocus="this.select()" autofocus>
+</section>
+{% endif %}
+
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<section class="card">
+  <h1>Create an API key</h1>
+  <form method="post" action="/keys" class="row">
+    <label>Name
+      <input name="name" maxlength="40" placeholder="e.g. my-laptop" required>
+    </label>
+    <label>Model
+      {{ model_select(default_model) }}
+    </label>
+    <button type="submit">Create key</button>
+  </form>
+  <p class="muted">Each key can use one model. Available models:
+    {% for name, hf_id in models.items() %}<code>{{ name }}</code> ({{ hf_id }}){% if not loop.last %}, {% endif %}{% endfor %}
+  </p>
+</section>
+
+<section class="card">
+  <h1>Your keys</h1>
+  {% if keys %}
+  <table>
+    <thead>
+      <tr><th>Name</th><th>Model</th><th>Key</th><th>Created</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for k in keys %}
+      <tr>
+        <td><input name="name" value="{{ k.name }}" maxlength="40" form="edit-{{ k.id }}" required></td>
+        <td>{{ model_select(k.model, "edit-" ~ k.id) }}</td>
+        <td><code>{{ k.preview }}</code></td>
+        <td class="muted">{{ k.created_at | date }}</td>
+        <td class="actions">
+          <form id="edit-{{ k.id }}" method="post" action="/keys/{{ k.id }}/edit" class="inline">
+            <button type="submit" class="small">Save</button>
+          </form>
+          <form method="post" action="/keys/{{ k.id }}/delete" class="inline"
+                onsubmit='return confirm({{ ("Delete key " ~ k.name ~ "? Anything using it will stop working.") | tojson }})'>
+            <button type="submit" class="small danger">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">You don't have any API keys yet.</p>
+  {% endif %}
+</section>
+
+{% endblock %}

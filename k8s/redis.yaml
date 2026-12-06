@@ -1,0 +1,48 @@
+# Redis: API keys, users, conversations, the job queues, results and metrics.
+# One pod. Data is saved to a folder on the VM (hostPath), because kubeadm has no
+# default storage class; restarting the pod keeps conversations and keys.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: llm
+  labels: { app: redis }
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate                 # never two Redis pods on the same data folder
+  selector:
+    matchLabels: { app: redis }
+  template:
+    metadata:
+      labels: { app: redis }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7
+          args: ["--save", "60", "1"]   # snapshot to /data every minute if anything changed
+          ports:
+            - containerPort: 6379
+          volumeMounts:
+            - { name: data, mountPath: /data }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 1Gi }
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 5
+      volumes:
+        - name: data
+          hostPath:
+            path: /var/lib/llm-redis
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: llm
+spec:
+  selector: { app: redis }
+  ports:
+    - port: 6379

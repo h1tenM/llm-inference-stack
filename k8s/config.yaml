@@ -1,0 +1,9 @@
+# Settings shared by every pod (read as environment variables).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-config
+  namespace: llm
+data:
+  REDIS_URL: redis://redis:6379/0   # "redis" is the Service in redis.yaml
+  REQUEST_TIMEOUT_S: "120"          # how long the gateway waits for a worker before answering 504

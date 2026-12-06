@@ -1,0 +1,72 @@
+# Workers for the smollm2-360m model: each pod takes jobs from queue:jobs:smollm2-360m only, one at a time,
+# using one full CPU core while it generates. About 5.5 tokens/s and 1.8 GB of RAM per pod.
+# The HPA below adds pods (up to 2) when the workers' average CPU goes over 60%.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-smollm2-360m
+  namespace: llm
+  labels: { app: worker, model: smollm2-360m }
+spec:
+  # No "replicas" here: the HPA owns the pod count, and re-applying this file
+  # shouldn't reset it. A new Deployment starts with 1 pod.
+  selector:
+    matchLabels: { app: worker, model: smollm2-360m }
+  template:
+    metadata:
+      labels: { app: worker, model: smollm2-360m }
+    spec:
+      shareProcessNamespace: true          # lets the metrics sidecar see the worker's processes
+      terminationGracePeriodSeconds: 120   # on scale-down the worker finishes its current job first
+      volumes:
+        - name: shared                     # the worker writes events.jsonl here, the sidecar reads it
+          emptyDir: {}
+      containers:
+        - name: worker
+          image: h1tenm/llm-worker:03628e8-dirty
+          env:
+            - { name: MODEL, value: smollm2-360m }
+          envFrom:
+            - configMapRef: { name: llm-config }
+          volumeMounts:
+            - { name: shared, mountPath: /shared }
+          resources:                       # 1 CPU = torch.set_num_threads(1); the HPA needs the request
+            requests: { cpu: "1", memory: 2Gi }
+            limits: { cpu: "1", memory: 2560Mi }
+          readinessProbe:                  # ready once the model is loaded (the worker creates this file)
+            exec: { command: ["test", "-f", "/tmp/ready"] }
+            periodSeconds: 2
+        - name: metrics-sidecar
+          image: h1tenm/llm-sidecar:03628e8-dirty
+          env:
+            - { name: ROLE, value: worker }
+            - { name: MODEL, value: smollm2-360m }
+          envFrom:
+            - configMapRef: { name: llm-config }
+          volumeMounts:
+            - { name: shared, mountPath: /shared }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: worker-smollm2-360m
+  namespace: llm
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: worker-smollm2-360m
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+    - type: ContainerResource              # the worker container's CPU only, not the sidecar's
+      containerResource:
+        name: cpu
+        container: worker
+        target: { type: Utilization, averageUtilization: 60 }
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60       # default is 300 s; shorter so scale-down shows in the demo

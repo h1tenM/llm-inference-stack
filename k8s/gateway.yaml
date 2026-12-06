@@ -1,0 +1,63 @@
+# Gateway: web pages + chat API. Two pods behind one NodePort (http://<VM_IP>:30080).
+# Logins and everything else live in Redis, so either pod can serve any request.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: llm
+  labels: { app: gateway }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: gateway }
+  template:
+    metadata:
+      labels: { app: gateway }
+    spec:
+      shareProcessNamespace: true      # lets the metrics sidecar see the gateway's processes
+      volumes:
+        - name: shared                 # the gateway writes events.jsonl here, the sidecar reads it
+          emptyDir: {}
+      containers:
+        - name: gateway
+          image: h1tenm/llm-gateway:03628e8-dirty
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: { name: llm-config }
+          volumeMounts:
+            - { name: shared, mountPath: /shared }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 384Mi }
+          readinessProbe:              # only send traffic once it can reach Redis
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 5
+          livenessProbe:               # just "is the process up": a Redis outage shouldn't restart it
+            tcpSocket: { port: 8000 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+        - name: metrics-sidecar
+          image: h1tenm/llm-sidecar:03628e8-dirty
+          env:
+            - { name: ROLE, value: gateway }
+          envFrom:
+            - configMapRef: { name: llm-config }
+          volumeMounts:
+            - { name: shared, mountPath: /shared }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: llm
+spec:
+  type: NodePort
+  selector: { app: gateway }
+  ports:
+    - port: 8000
+      targetPort: 8000
+      nodePort: 30080

@@ -1,0 +1,6 @@
+# Everything for the project lives in the "llm" namespace.
+# Files are applied in name order by `kubectl apply -f k8s/`, so this one goes first.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm

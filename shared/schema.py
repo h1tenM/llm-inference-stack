@@ -1,9 +1,7 @@
-"""Shared contracts: Redis key names, the Job and Result models, and limits.
+"""Shared contracts: Redis key names, the Job, Result and metric event models, and limits.
 
-Both the gateway and the worker import this file. Any change here must also go in
-docs/DESIGN.md section 4.
-
-TODO: add the metric event models (request, job, pod) when the sidecar is built.
+The gateway, worker, sidecar and dashboard all import this file. Any change here must
+also go in docs/DESIGN.md section 4.
 """
 
 from typing import Literal
@@ -15,11 +13,14 @@ from pydantic import BaseModel
 # Models users can pick for an API key: public name -> Hugging Face model ID.
 # Each model needs workers running it: a worker's MODEL env var is one of these
 # names, and it takes jobs only from that model's queue.
-# We run only the smallest usable chat model to keep CPU and memory costs low.
-# To add one later, e.g. "smollm2-360m": "HuggingFaceTB/SmolLM2-360M-Instruct",
-# add a line here and deploy workers for it.
+# All three are small, ungated, Apache-2.0 chat models that run on one CPU core.
+# The worker image downloads every model listed here at build time.
+# To add one: add a line here, rebuild the worker image, and deploy workers for it
+# (a k8s/worker-*.yaml file and a docker-compose.yml service).
 MODELS = {
-    "smollm2-135m": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "smollm2-135m": "HuggingFaceTB/SmolLM2-135M-Instruct",   # ~0.6 GB RAM, fastest
+    "smollm2-360m": "HuggingFaceTB/SmolLM2-360M-Instruct",   # ~1.5 GB RAM
+    "qwen2.5-0.5b": "Qwen/Qwen2.5-0.5B-Instruct",            # ~2 GB RAM, best replies, slowest
 }
 DEFAULT_MODEL = "smollm2-135m"
 
@@ -118,3 +119,59 @@ def queue_key(model: str) -> str:
 def result_key(job_id: str) -> str:
     """List holding the one Result JSON for that job. Worker LPUSH, gateway BLPOP."""
     return f"result:{job_id}"
+
+
+# ---- Metrics -------------------------------------------------------------
+# The gateway and worker append one JSON line per event to EVENTS_FILE, a file on an
+# emptyDir volume shared with the metrics sidecar. The sidecar ships each line to
+# Redis and adds its own CPU/memory samples. The dashboard reads them from Redis.
+
+EVENTS_FILE = "/shared/events.jsonl"   # override with the EVENTS_FILE env var
+METRICS_MAX_ITEMS = 20_000             # metrics:events and metrics:pods are trimmed to this
+POD_SAMPLE_INTERVAL_S = 5              # how often the sidecar samples CPU/memory
+POD_LIVE_S = 15                        # a pod with no sample for this long counts as gone
+
+METRICS_EVENTS_KEY = "metrics:events"  # list of RequestEvent/JobEvent JSON, newest first
+METRICS_PODS_KEY = "metrics:pods"      # list of PodSample JSON, newest first
+METRICS_TOTALS_KEY = "metrics:totals"  # hash: requests, errors, jobs, tokens_in, tokens_out (all time)
+
+
+class RequestEvent(BaseModel):
+    """Written by the gateway, one per /v1/... HTTP request."""
+    type: Literal["request"] = "request"
+    ts: float                          # unix time the request finished
+    pod: str
+    method: str
+    endpoint: str                      # route template, e.g. /v1/conversations/{conv_id}
+    status: int
+    latency_ms: int
+    user: str | None = None            # None if the API key was missing or unknown
+    key_name: str | None = None
+    model: str | None = None
+    conversation_id: str | None = None
+
+
+class JobEvent(BaseModel):
+    """Written by the worker, one per job it takes off the queue."""
+    type: Literal["job"] = "job"
+    ts: float
+    pod: str
+    model: str
+    job_id: str
+    status: Literal["ok", "error", "expired"]   # expired: waited past its deadline, skipped
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    queue_ms: int = 0
+    inference_ms: int = 0
+    tokens_per_sec: float = 0.0
+
+
+class PodSample(BaseModel):
+    """Written by the sidecar itself every POD_SAMPLE_INTERVAL_S seconds."""
+    type: Literal["pod"] = "pod"
+    ts: float
+    pod: str
+    role: Literal["gateway", "worker"]
+    model: str | None = None           # workers only
+    cpu_percent: float                 # of one core: 100 = one full core
+    mem_mb: float

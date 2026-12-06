@@ -5,19 +5,16 @@ user and the model. Conversations belong to the user, so any of their keys can u
 and nobody else can read it even if they know its ID.
 """
 
-import os
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from gateway import keys
-from gateway.db import r
+from gateway.db import REQUEST_TIMEOUT_S, r
 from shared import schema
 from shared.schema import Job, Message, Result
-
-REQUEST_TIMEOUT_S = int(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 
 router = APIRouter(prefix="/v1")
 
@@ -38,13 +35,15 @@ class ChatResponse(BaseModel):
     latency_ms: int
 
 
-async def api_key(authorization: str | None = Header(default=None)) -> dict:
-    """Dependency: the API key's stored fields (user, name, model), or 401."""
+async def api_key(request: Request, authorization: str | None = Header(default=None)) -> dict:
+    """Dependency: the API key's stored fields (user, name, model), or 401.
+    Also saved on request.state, so the request event (app.py) can record who called."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "Missing API key. Send: Authorization: Bearer sk-...")
     key = await keys.lookup(r, authorization.removeprefix("Bearer ").strip())
     if not key:
         raise HTTPException(401, "Unknown API key.")
+    request.state.key = key
     return key
 
 
@@ -56,7 +55,7 @@ async def check_owner(conv_id: str, user: str) -> None:
 
 
 @router.post("/chat")
-async def chat(req: ChatRequest, key: dict = Depends(api_key)) -> ChatResponse:
+async def chat(req: ChatRequest, request: Request, key: dict = Depends(api_key)) -> ChatResponse:
     started = time.time()
     user, model = key["user"], key["model"]
     if model not in schema.MODELS:
@@ -69,6 +68,7 @@ async def chat(req: ChatRequest, key: dict = Depends(api_key)) -> ChatResponse:
     else:
         conv_id = str(uuid.uuid4())
         await r.set(schema.conv_owner_key(conv_id), user, ex=schema.CONV_TTL_S)
+    request.state.conversation_id = conv_id   # for the request event
 
     # 2. Lock it, so two requests can't interleave their messages.
     lock = schema.conv_lock_key(conv_id)

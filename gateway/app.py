@@ -1,9 +1,10 @@
-"""Gateway: web pages (sign up, log in, manage API keys) and, later, the chat API.
+"""Gateway: web pages (sign up, log in, manage API keys) and the chat API (chat.py).
 
 Run locally from the repo root:
     docker compose up --build -d          (Redis + gateway on http://localhost:8000)
 """
 
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,9 +16,11 @@ from fastapi.templating import Jinja2Templates
 
 from gateway import auth, chat, keys
 from gateway.db import r
-from shared import schema
+from shared import metrics, schema
+from shared.schema import RequestEvent
 
 HERE = Path(__file__).parent
+POD = os.environ.get("HOSTNAME", "gateway")   # Kubernetes sets HOSTNAME to the pod name
 
 
 @asynccontextmanager
@@ -48,6 +51,32 @@ def logged_in_redirect(token: str) -> RedirectResponse:
         max_age=schema.SESSION_TTL_S, httponly=True, samesite="lax",
     )
     return resp
+
+
+# ---- Metrics -------------------------------------------------------------
+
+@app.middleware("http")
+async def record_request(request: Request, call_next):
+    """Write one request event per /v1/... call; the metrics sidecar ships it to Redis.
+    Web pages and /healthz (probed every few seconds by Kubernetes) aren't recorded."""
+    started = time.time()
+    status = 500   # stays 500 if the handler crashes
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        if request.url.path.startswith("/v1/"):
+            key = getattr(request.state, "key", None) or {}   # set by chat.api_key()
+            route = request.scope.get("route")
+            metrics.emit(RequestEvent(
+                ts=time.time(), pod=POD, method=request.method,
+                endpoint=getattr(route, "path", request.url.path),   # e.g. /v1/conversations/{conv_id}
+                status=status, latency_ms=int((time.time() - started) * 1000),
+                user=key.get("user"), key_name=key.get("name"), model=key.get("model"),
+                conversation_id=getattr(request.state, "conversation_id", None)
+                or request.scope.get("path_params", {}).get("conv_id"),
+            ))
 
 
 # ---- Health --------------------------------------------------------------

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live metrics · llm-inference-stack</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body class="viz-root">
+  <header class="topbar">
+    <div><span class="brand">llm-inference-stack</span> <span class="secondary">live metrics</span></div>
+    <div class="secondary">
+      <span id="status">connecting…</span> ·
+      <a href="/export/events.csv">events.csv</a> ·
+      <a href="/export/pods.csv">pods.csv</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="tiles" id="tiles" aria-label="Right now and the last 5 minutes"></section>
+    <p class="secondary" id="totals"></p>
+
+    <h2>Models</h2>
+    <div class="card">
+      <table>
+        <thead><tr>
+          <th>Model</th><th>Hugging Face model</th><th class="num">Queued</th><th class="num">Worker pods</th>
+          <th class="num">Jobs (5 min)</th><th class="num">Tokens/sec</th><th class="num">p95 inference</th>
+        </tr></thead>
+        <tbody id="models"></tbody>
+      </table>
+    </div>
+
+    <h2>Last 20 minutes</h2>
+    <div class="charts">
+      <figure class="card chart" id="chart-pods">
+        <figcaption>Worker pods by model</figcaption>
+        <div class="legend"></div>
+        <div class="plot"></div>
+        <details><summary>Show as table</summary><div class="table-view"></div></details>
+      </figure>
+      <figure class="card chart" id="chart-rpm">
+        <figcaption>Chat requests per minute</figcaption>
+        <div class="plot"></div>
+        <details><summary>Show as table</summary><div class="table-view"></div></details>
+      </figure>
+      <figure class="card chart" id="chart-latency">
+        <figcaption>p95 chat latency, seconds (queue wait + generation)</figcaption>
+        <div class="plot"></div>
+        <details><summary>Show as table</summary><div class="table-view"></div></details>
+      </figure>
+    </div>
+
+    <h2>Pods</h2>
+    <div class="card">
+      <table>
+        <thead><tr>
+          <th>Pod</th><th>Role</th><th>Model</th><th>CPU (100% = one core)</th>
+          <th class="num">Memory</th><th class="num">Last sample</th>
+        </tr></thead>
+        <tbody id="pods"></tbody>
+      </table>
+    </div>
+
+    <h2>Recent activity</h2>
+    <div class="card">
+      <table>
+        <thead><tr>
+          <th>Time</th><th>Event</th><th>Pod</th><th>Model</th><th>Status</th>
+          <th class="num">Duration</th><th class="num">Tokens in → out</th><th>Detail</th>
+        </tr></thead>
+        <tbody id="recent"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>

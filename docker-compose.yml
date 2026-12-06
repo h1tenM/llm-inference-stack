@@ -1,12 +1,41 @@
 # Local run of the whole system (minus Kubernetes and the HPA).
 #   docker compose up --build -d     start everything (rebuilds after code changes)
-#   docker compose logs -f gateway   watch the gateway's logs
+#   docker compose logs -f gateway   watch one service's logs
 #   docker compose down              stop (data stays in the redis-data volume)
 #
-# Open http://localhost:8000 (in VS Code: Ports tab -> forward 8000).
+# Gateway: http://localhost:8000    Dashboard: http://localhost:8001
+# (on the VM: VS Code Ports tab -> forward 8000 and 8001)
+#
+# Each app container (gateway, workers) has a metrics sidecar next to it, like in a
+# Kubernetes pod: they share a /shared volume for the events file, the sidecar joins
+# the app's process namespace (pid: service:...) to measure its CPU, and both use the
+# same hostname, which plays the role of the pod name.
+# Don't --scale these pairs; scaling is what Kubernetes and the HPA are for.
+# If you rebuild only some services (docker compose up --build -d gateway), run a plain
+# `docker compose up -d` afterwards: a recreated app container takes its sidecar's
+# process namespace with it, and only a full `up` reattaches the sidecar.
 
 # Project name, fixed so containers and volumes are named llm-inference-stack-* whatever the folder is called.
 name: llm-inference-stack
+
+x-redis-url: &redis-url redis://redis:6379/0
+
+x-sidecar: &sidecar
+  build:
+    context: .
+    dockerfile: sidecar/Dockerfile
+  image: llm-inference-stack-sidecar
+  restart: unless-stopped
+
+x-worker: &worker
+  build:
+    context: .                       # repo root, so the image can include shared/
+    dockerfile: worker/Dockerfile
+  image: llm-inference-stack-worker  # one image for every model; MODEL picks one
+  restart: unless-stopped
+  cpus: 1                            # one core per worker, like the Kubernetes CPU limit
+  stop_grace_period: 120s            # finish the current job on stop, like terminationGracePeriodSeconds
+  depends_on: [redis]
 
 services:
   redis:
@@ -19,32 +48,107 @@ services:
 
   gateway:
     build:
-      context: .                     # repo root, so the image can include shared/
+      context: .
       dockerfile: gateway/Dockerfile
     restart: unless-stopped
+    hostname: gateway
     ports:
       - "8000:8000"
     environment:
-      REDIS_URL: redis://redis:6379/0   # "redis" is the service name above
+      REDIS_URL: *redis-url              # "redis" is the service name above
       REQUEST_TIMEOUT_S: "120"
-    depends_on:
-      - redis
+    volumes:
+      - gateway-shared:/shared
+    depends_on: [redis]
 
-  # Echo replies, no model. Swap for the real worker once worker/Dockerfile exists.
-  # Try several: docker compose up -d --scale fake-worker=3
+  gateway-sidecar:
+    <<: *sidecar
+    hostname: gateway
+    pid: "service:gateway"
+    environment: { REDIS_URL: *redis-url, ROLE: gateway }
+    volumes:
+      - gateway-shared:/shared
+    depends_on: [redis, gateway]
+
+  # One worker per model. Each takes jobs only from its model's queue (queue:jobs:<model>).
+  worker-smollm2-135m:
+    <<: *worker
+    hostname: worker-smollm2-135m
+    environment: { REDIS_URL: *redis-url, MODEL: smollm2-135m }
+    volumes:
+      - worker-smollm2-135m-shared:/shared
+
+  worker-smollm2-135m-sidecar:
+    <<: *sidecar
+    hostname: worker-smollm2-135m
+    pid: "service:worker-smollm2-135m"
+    environment: { REDIS_URL: *redis-url, ROLE: worker, MODEL: smollm2-135m }
+    volumes:
+      - worker-smollm2-135m-shared:/shared
+    depends_on: [redis, worker-smollm2-135m]
+
+  worker-smollm2-360m:
+    <<: *worker
+    hostname: worker-smollm2-360m
+    environment: { REDIS_URL: *redis-url, MODEL: smollm2-360m }
+    volumes:
+      - worker-smollm2-360m-shared:/shared
+
+  worker-smollm2-360m-sidecar:
+    <<: *sidecar
+    hostname: worker-smollm2-360m
+    pid: "service:worker-smollm2-360m"
+    environment: { REDIS_URL: *redis-url, ROLE: worker, MODEL: smollm2-360m }
+    volumes:
+      - worker-smollm2-360m-shared:/shared
+    depends_on: [redis, worker-smollm2-360m]
+
+  worker-qwen2-5-0-5b:
+    <<: *worker
+    hostname: worker-qwen2-5-0-5b
+    environment: { REDIS_URL: *redis-url, MODEL: qwen2.5-0.5b }
+    volumes:
+      - worker-qwen2-5-0-5b-shared:/shared
+
+  worker-qwen2-5-0-5b-sidecar:
+    <<: *sidecar
+    hostname: worker-qwen2-5-0-5b
+    pid: "service:worker-qwen2-5-0-5b"
+    environment: { REDIS_URL: *redis-url, ROLE: worker, MODEL: qwen2.5-0.5b }
+    volumes:
+      - worker-qwen2-5-0-5b-shared:/shared
+    depends_on: [redis, worker-qwen2-5-0-5b]
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8001:8000"
+    environment:
+      REDIS_URL: *redis-url
+    depends_on: [redis]
+
+  # Echo replies, no model: for working on the gateway without the big worker image.
+  # Off by default. Start it with: docker compose --profile fake up -d fake-worker
+  # It shares the smollm2-135m queue, so stop that worker first:
+  #   docker compose stop worker-smollm2-135m
   fake-worker:
+    profiles: [fake]
     build:
       context: .
       dockerfile: worker/Dockerfile.fake
     restart: unless-stopped
     environment:
-      REDIS_URL: redis://redis:6379/0
-      MODEL: smollm2-135m               # takes jobs from queue:jobs:smollm2-135m
+      REDIS_URL: *redis-url
+      MODEL: smollm2-135m
       FAKE_DELAY_S: "1"
-    depends_on:
-      - redis
-
-  # Later: worker (real model), metrics sidecar, dashboard.
+    depends_on: [redis]
 
 volumes:
   redis-data:
+  gateway-shared:
+  worker-smollm2-135m-shared:
+  worker-smollm2-360m-shared:
+  worker-qwen2-5-0-5b-shared:

@@ -8,16 +8,26 @@ A class project by two students: a small **self-hosted LLM hosting service**. A 
 
 ## Where things stand
 
-As of 2026-12-03:
+As of 2026-12-06:
 
-- **VM:** one VM (`llm-dev`, e2-standard-4) has completed SETUP.md through step 8: Docker 29, kubeadm/kubelet/kubectl v1.37.3, Flannel, metrics-server, control-plane taint removed. The other teammate's VM is not confirmed yet.
-- **Gateway (done, tested against the fake worker):** sign up / log in / log out; API keys (create, rename, change model, delete; shown once, stored as SHA-256); `POST /v1/chat`, `GET`/`DELETE /v1/conversations/{id}`, `GET /v1/models`. Request metric events are not written yet.
-- **`shared/schema.py`:** model catalog, limits, Job/Result models, Redis key names. Metric event models still TODO.
-- **Worker:** only `worker/fake_worker.py` (full job loop, echo replies). The real `worker.py` with transformers is next; it should reuse the fake worker's loop.
-- **Local run:** `docker compose up --build -d` runs Redis + gateway + fake worker (SETUP.md §9). Not yet: sidecar, dashboard, `k8s/` manifests, HPA, load test.
+- **VM:** one VM (`llm-dev`, e2-standard-4, static IP 34.56.117.112) has completed SETUP.md through step 8: Docker 29, kubeadm/kubelet/kubectl v1.37.3, Flannel, metrics-server, control-plane taint removed. The other teammate's VM is not confirmed yet.
+- **All pieces are written and tested end to end** (2026-12-06), in Compose and on the VM's Kubernetes:
+  - **Gateway:** accounts, API keys, the chat API, and request metric events.
+  - **Worker** (`worker/worker.py`, transformers): three models (`smollm2-135m`, `smollm2-360m`, `qwen2.5-0.5b`). The fake worker shares `worker/jobloop.py` with it.
+  - **Metrics:** the sidecar ships events from `/shared/events.jsonl` to Redis (`shared/metrics.py`); the dashboard reads them.
+  - **Load test:** `loadtest/loadtest.py`.
+  - **Kubernetes:** manifests in `k8s/`, one worker Deployment and HPA per model.
+- **Images** are on Docker Hub as `h1tenm/llm-{gateway,worker,sidecar,dashboard}:03628e8-dirty`, pushed by `scripts/build_and_push.sh`, which also writes the tag into `k8s/*.yaml`. Rebuild and push after committing, so the tag names a real commit.
+- **Kubernetes test on llm-dev:** all 9 key checks pass through NodePort 30080 (also reachable on the external IP).
+  - The HPA scaled `smollm2-135m` from 1 to 2 pods under load and back to 1 about 60 s after the load stopped.
+  - A busy worker deleted mid-test finished its job first: 57 requests, 0 failed.
+  - Only about 2 workers fit on 4 vCPUs, so `worker-smollm2-360m` and `worker-qwen2-5-0-5b` are scaled to 0 there for now; `kubectl scale ... --replicas=1` brings one back.
+  - Compose is stopped (`docker compose stop`, volumes kept) so it doesn't compete with Kubernetes.
+- **Demo:** `DEMO.md`: resize to e2-standard-16, `kubectl apply -f k8s/`, demo script, troubleshooting. Test guide: `scripts/TESTING.md`.
+- **Benchmarks (1 core):** 135m about 11 tok/s, 360m about 5.5, qwen about 4.5. RAM per worker: about 0.9, 1.8 and 2.4 GB.
 - **Key check:** `python3 scripts/test_api_key.py sk-... [--url ...] [--other-key ...]` runs 9 PASS/FAIL checks against a gateway (standard library only, so it runs on the laptops too).
 - **Renamed 2026-12-03** from `chindian-infrence` to `llm-inference-stack` (files, GitHub repo `h1tenM/llm-inference-stack`, Compose project). GitHub redirects the old URL. Older clones should run `git remote set-url origin https://github.com/h1tenM/llm-inference-stack.git`.
-- **On GitHub:** the docs are on `main`. The code is in four open PRs, each with a review requested from QuestionableJay. Merge them in order: #1 `shared/`, #2 gateway, #3 fake worker + Compose, #4 `scripts/test_api_key.py`.
+- **On GitHub:** PRs #1–#4 (shared, gateway, fake worker + Compose, key test script) are merged into `main`. The work above (worker, sidecar, dashboard, k8s, load test, demo docs) is not committed yet.
 - Update this section as milestones land.
 
 ## Context from the planning conversation
@@ -40,7 +50,7 @@ As of 2026-12-03:
 | **No Ollama / vLLM / llama.cpp server** | User explicitly doesn't want to wrap another serving API ("abstraction hell"). |
 | **`transformers` + CPU-only torch, run in our own worker** | Self-hosting is the point. The hosted HF Inference API is not used. |
 | Model `HuggingFaceTB/SmolLM2-135M-Instruct` by default | Smallest usable chat model. Upgrade to 360M or Qwen2.5-0.5B only if the replies are unusable. A worker's `MODEL` env var picks it from the catalog. |
-| **Each API key is tied to one model** from the `MODELS` catalog in `shared/schema.py`. Only `smollm2-135m` is in it. | Decided 2026-12-03: user wants an OpenRouter-like model choice per key but minimal cost, so one real model for now. More models = one catalog line + workers for it. |
+| **Each API key is tied to one model** from the `MODELS` catalog in `shared/schema.py`: `smollm2-135m`, `smollm2-360m`, `qwen2.5-0.5b`. | Decided 2026-12-03: user wants an OpenRouter-like model choice per key. On 2026-12-06 the user picked the two extra models. More models = one catalog line + a worker Deployment/HPA in `k8s/` + a Compose worker. |
 | **One job queue per model** (`queue:jobs:{model}`); a worker only takes jobs from its own model's queue | Follows from per-key models: a worker can't serve a job for a model it hasn't loaded. |
 | **Conversations are owned by the user** (`conv:{id}:owner`), not by a key | Decided 2026-12-03 by the user. Any of a user's keys can continue a conversation; deleting a key keeps history; other users get `404`. |
 | **Plain HTTP request/response**, no WebSockets | One message equals one request. SSE streaming is a stretch goal. |
@@ -74,6 +84,8 @@ As of 2026-12-03:
 - With `shareProcessNamespace: true`, the sidecar sees the app's processes. Measure the app's CPU, not the sidecar's own.
 - History is written only after a successful reply. A per-conversation lock (`conv:{id}:lock`) prevents interleaved writes (returns `409`).
 - The model is stateless: every job carries the stored history (newest 50 messages, 24 h TTL), and the worker trims it to 1024 prompt tokens. See `docs/DESIGN.md` §3 "How conversation memory works".
+- **redis-py 8 times out socket reads after 5 s by default.** Any blocking command that waits longer (the gateway's `BLPOP` waits up to 120 s) needs `socket_timeout` raised; see `gateway/db.py`. Symptom: `500` with `TimeoutError: Timeout reading from redis` on replies slower than 5 s.
+- In Compose, the sidecars share their app's PID namespace (`pid: "service:<app>"`). Recreating only the app (`docker compose up --build -d gateway`) kills its sidecar (exit 137); run a plain `docker compose up -d` afterwards to reattach it. Unshipped events wait in the events file, so nothing is lost.
 - In shell one-liners, `pkill -f "uvicorn gateway..."` also matches the shell running the command and kills it. Use Compose, or stop processes by PID.
 
 ## User preferences

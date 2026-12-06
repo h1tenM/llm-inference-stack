@@ -15,7 +15,7 @@ A small self-hosted LLM service, running on our own Kubernetes cluster on a GCP 
 5. **Kubernetes autoscaling (HPA)** adds worker pods when load goes up and removes them when it drops.
 6. A **metrics sidecar** in every pod records requests, tokens in and out, and CPU/memory usage. A small **dashboard** on its own port shows it all live.
 
-**Not doing:** GPUs, GKE, KEDA, k3s, Ollama, vLLM, the hosted Hugging Face API, HTTPS, Grafana or Prometheus, real user accounts, billing. The model will be dumb, and that's fine; the project is the infrastructure around it.
+**Not doing:** GPUs, GKE, KEDA, k3s, Ollama, vLLM, the hosted Hugging Face API, HTTPS, Grafana or Prometheus, rate limits, billing. The model will be dumb, and that's fine; the project is the infrastructure around it.
 
 ---
 
@@ -43,7 +43,7 @@ flowchart LR
 |---|---|---|
 | **Gateway** | FastAPI app. Web page for API keys, the chat API, conversation storage, puts jobs on the queue and waits for results. | 2 pods |
 | **Redis** | Stock `redis:7` image. Holds keys, conversations, the job queue, results, and metrics. | 1 pod |
-| **Worker** | Python loop: take a job, run the model with `transformers` on CPU, push the result. | 1–6 pods (HPA) |
+| **Worker** | Python loop: take a job from its model's queue, run the model with `transformers` on CPU, push the result. | one Deployment per model, 1–6 pods each (HPA) |
 | **Metrics sidecar** | Small container added to every gateway and worker pod. Ships that pod's events and CPU/memory samples to Redis. | 1 per pod |
 | **Dashboard** | FastAPI app that reads metrics from Redis and serves a live HTML page plus JSON. | 1 pod |
 
@@ -244,7 +244,15 @@ Users sign up with a username and password on the web page, then manage their AP
 
 **API keys** look like `sk-<random>`. Each user can have up to 20. **Each key is tied to exactly one model**, picked from the catalog in `shared/schema.py` (`MODELS`), and the chat API uses that model. The full key is shown once when it's created; Redis stores only its SHA-256 hash (the key ID) and a preview like `sk-abcd...wxyz`.
 
-**Models:** to keep costs low we run only `smollm2-135m` (`HuggingFaceTB/SmolLM2-135M-Instruct`). Adding a model means adding a line to `MODELS` and running workers for it.
+**Models:** three small instruct models, all running on CPU. Speed is measured on one core of an `e2-standard-4`:
+
+| Name in `MODELS` | Hugging Face model | Speed | RAM per worker | Good for |
+|---|---|---|---|---|
+| `smollm2-135m` | `HuggingFaceTB/SmolLM2-135M-Instruct` | ~11 tokens/s | ~0.9 GB | the autoscaling demo (fastest) |
+| `smollm2-360m` | `HuggingFaceTB/SmolLM2-360M-Instruct` | ~5.5 tokens/s | ~1.8 GB | a middle option |
+| `qwen2.5-0.5b` | `Qwen/Qwen2.5-0.5B-Instruct` | ~4.5 tokens/s | ~2.4 GB | the best replies; remembers the conversation best |
+
+Adding a model means adding a line to `MODELS` (the worker image downloads every model in the catalog at build time), plus a worker Deployment and HPA for it in `k8s/`, plus a worker in `docker-compose.yml`.
 
 ### 4.2 Redis keys
 
@@ -261,6 +269,7 @@ Users sign up with a username and password on the web page, then manage their AP
 | `result:{job_id}` | list | the one result for that job (expires after 5 min) |
 | `metrics:events` | list of JSON | request and job events, newest first, trimmed to 20,000 |
 | `metrics:pods` | list of JSON | CPU/memory samples, newest first, trimmed to 20,000 |
+| `metrics:totals` | hash | all-time counters: `requests`, `errors` (status ≥ 500), `jobs`, `tokens_in`, `tokens_out` |
 
 ### 4.3 Job and result
 
@@ -299,19 +308,26 @@ The **worker** handles trimming history, because it has the tokenizer. It keeps 
 
 The app container (gateway or worker) appends **one JSON line per event** to `/shared/events.jsonl`. That's all the app does for metrics; it never talks to the metrics system directly.
 
+The models are `RequestEvent`, `JobEvent` and `PodSample` in `shared/schema.py`; apps write them with `shared/metrics.py`'s `emit()`, which never raises (metrics must never break a request).
+
 ```jsonc
-// written by the gateway, one per HTTP request
-{"type": "request", "ts": 1764720004.5, "pod": "gateway-7d4-abc", "endpoint": "/v1/chat",
- "status": 200, "latency_ms": 4560, "key_name": "hiten", "conversation_id": "uuid"}
+// written by the gateway, one per /v1/... request. endpoint is the route template, so
+// every conversation ID counts as the same endpoint. user, key_name, model are empty on a 401.
+{"type": "request", "ts": 1764720004.5, "pod": "gateway-7d4-abc", "method": "POST", "endpoint": "/v1/chat",
+ "status": 200, "latency_ms": 4560, "user": "alice", "key_name": "laptop", "model": "smollm2-135m",
+ "conversation_id": "uuid"}
 
-// written by the worker, one per job
-{"type": "job", "ts": 1764720004.4, "pod": "worker-5c9f8-x2k4q", "job_id": "uuid", "status": "ok",
- "prompt_tokens": 31, "completion_tokens": 48, "queue_ms": 640, "inference_ms": 3900, "tokens_per_sec": 12.3}
+// written by the worker, one per job. status is "ok", "error", or "expired" (past its deadline, skipped)
+{"type": "job", "ts": 1764720004.4, "pod": "worker-smollm2-135m-5c9f8-x2k4q", "model": "smollm2-135m",
+ "job_id": "uuid", "status": "ok", "prompt_tokens": 31, "completion_tokens": 48,
+ "queue_ms": 640, "inference_ms": 3900, "tokens_per_sec": 12.3}
 
-// written by the sidecar itself, every 5 seconds
-{"type": "pod", "ts": 1764720005.0, "pod": "worker-5c9f8-x2k4q", "role": "worker",
- "cpu_percent": 98.2, "mem_mb": 1040}
+// written by the sidecar itself, every 5 seconds. model is empty for gateways
+{"type": "pod", "ts": 1764720005.0, "pod": "worker-smollm2-135m-5c9f8-x2k4q", "role": "worker",
+ "model": "smollm2-135m", "cpu_percent": 98.2, "mem_mb": 1040}
 ```
+
+The sidecar pushes request and job events to `metrics:events` and pod samples to `metrics:pods`, and adds each event to the `metrics:totals` counters in the same Redis transaction.
 
 ---
 
@@ -319,14 +335,15 @@ The app container (gateway or worker) appends **one JSON line per event** to `/s
 
 ### Worker
 
-- **Start from `worker/fake_worker.py`.** It already has the whole job loop: `BRPOP` from its model's queue, skip expired jobs, reject jobs for another model, push the result, finish the current job on `SIGTERM`. `worker.py` replaces `make_reply()` with real generation (load the model once at startup, trim to 1024 prompt tokens, `apply_chat_template`, `generate`).
-- **Model:** `smollm2-135m` = `HuggingFaceTB/SmolLM2-135M-Instruct` (tiny, has a chat template, ~1 GB RAM). The worker's `MODEL` env var is a name from `MODELS` in `shared/schema.py`; the worker looks up the Hugging Face ID there. If the replies are too bad for the demo, add `SmolLM2-360M-Instruct` or `Qwen2.5-0.5B-Instruct` to the catalog.
-- **Use the `transformers` library directly** with CPU-only torch (`pip install torch --index-url https://download.pytorch.org/whl/cpu`). This keeps the image to ~1.5 GB instead of 5+ GB.
-- **Download the model weights during `docker build`**, so new pods start without downloading anything.
-- **Set `torch.set_num_threads(1)`** to match the 1-CPU limit. Otherwise every pod tries to use every core on the node, and they all slow down.
-- **On `SIGTERM`** (which the HPA sends when it scales down), finish the current job, then exit. Set `terminationGracePeriodSeconds: 120`. Otherwise scaling down kills requests that are in progress.
-- **Resources:** request and limit of 1 CPU and 1.5–2 Gi memory per pod.
-- **First thing to do:** measure tokens/sec on one CPU. The timeout and the max-replicas number depend on it.
+- **`worker/jobloop.py`** is the job loop that the real and the fake worker share: `BRPOP` from `queue:jobs:{MODEL}`, skip expired jobs, reject jobs for another model, push the result, write a job event, and on `SIGTERM` finish the current job, then exit. Each worker only supplies a `make_reply(job)` function.
+- **`worker/worker.py`** is the real one. At startup it loads the model once, runs a 2-token warm-up, and creates `/tmp/ready` (the Kubernetes readiness probe checks for that file). For each job it applies the model's chat template, drops the oldest history until the prompt is at most 1024 tokens (always keeping the system message and the new message), and calls `generate` (sampling with temperature 0.6, top-p 0.9, repetition penalty 1.1).
+- **`worker/fake_worker.py`** echoes the message back after `FAKE_DELAY_S`. It's useful for testing the gateway without a 2 GB image.
+- **Model:** the worker's `MODEL` env var is a name from `MODELS` in `shared/schema.py`; the worker looks up the Hugging Face ID there. One image serves every model.
+- **`transformers` directly, with CPU-only torch** (from `https://download.pytorch.org/whl/cpu`; the default torch would add CUDA and several GB).
+- **The weights are downloaded during `docker build`** (`worker/download_models.py`, every model in the catalog) and the image sets `HF_HUB_OFFLINE=1`, so a new pod loads its model from the image in about 4 s and never touches the internet.
+- **`torch.set_num_threads(1)`** matches the 1-CPU limit. Otherwise every pod tries to use every core on the node, and they all slow down.
+- **On `SIGTERM`** (which the HPA sends when it scales down), the worker finishes the current job, then exits; `terminationGracePeriodSeconds: 120`. Tested: deleting a busy pod during a load test fails no requests.
+- **Resources:** 1 CPU (request = limit). Memory requests and limits per model are in section 6.
 
 ### Metrics sidecar
 
@@ -335,18 +352,23 @@ One small Python image, added as a second container to **both** the gateway and 
 - The two containers in a pod share an `emptyDir` volume mounted at `/shared`. The app writes `events.jsonl` there.
 - The sidecar tails that file and pushes each new line into the Redis list `metrics:events`.
 - Every 5 seconds it measures CPU % and memory of the app's processes with `psutil` and pushes a `pod` sample to `metrics:pods`. This only works if the pod spec has `shareProcessNamespace: true`, which lets the sidecar see the app's processes.
-- If Redis is down, the sidecar retries. It must never crash or slow down the app.
+- It remembers how far it has read in `events.jsonl.offset` (next to the file), so a restarted sidecar doesn't ship events twice.
+- If Redis is down, the sidecar retries; events wait in the file. It must never crash or slow down the app.
+- On `SIGTERM` it keeps shipping until the app has exited, so the last job's event (finished during the worker's grace period) still arrives.
+- In Docker Compose, `pid: "service:<app>"` does what `shareProcessNamespace` does in Kubernetes.
 
-### Dashboard (port 30090)
+### Dashboard (port 30090; 8001 in Docker Compose)
 
-A FastAPI app with no build step and no JavaScript framework. One HTML page that auto-refreshes every few seconds and shows:
+A FastAPI app with no build step and no JavaScript framework (`dashboard/static/`: plain HTML, CSS, JS, charts drawn as SVG). One page that refreshes every 3 seconds and shows:
 
 - **Right now:** jobs waiting in the queue (`LLEN queue:jobs:{model}` for each model), and live pods (any pod with a sample in the last 15 s), each with its CPU % and memory
 - **Last 5 minutes:** requests per minute, average and p95 latency, error count, tokens in and out, average tokens/sec
 - **Totals:** requests, tokens in, tokens out
+- **Per model:** queued jobs, worker pods, jobs, tokens/sec and p95 inference time
+- **Last 20 minutes,** three small charts: worker pods per model, chat requests per minute, p95 chat latency
 - **Recent activity:** a table of the last 50 requests and jobs
 
-Plus `GET /api/summary` (JSON), and `GET /export.csv` so we can make graphs for the report. A line chart of replicas and latency over time (Chart.js from a CDN) is nice to have.
+Plus `GET /api/summary` (all of the above as JSON), and `GET /export/events.csv` and `GET /export/pods.csv` (everything still in Redis) to make graphs for the report. It works in light and dark mode, and every chart has a table view.
 
 ### Redis
 
@@ -362,32 +384,36 @@ Everything goes in the namespace `llm`. Manifests live in `k8s/`.
 |---|---|---|
 | Deployment | `gateway` | 2 replicas, containers: `gateway` + `metrics-sidecar` |
 | Service (NodePort) | `gateway` | port 8000 → nodePort **30080** |
-| Deployment | `worker` | containers: `worker` + `metrics-sidecar`; no Service, because workers only talk out to Redis |
-| HorizontalPodAutoscaler | `worker` | CPU target 60%, min 1, max 6 (the max depends on VM size) |
+| Deployment | `worker-smollm2-135m`, `worker-smollm2-360m`, `worker-qwen2-5-0-5b` | one per model (`MODEL` env var); containers `worker` + `metrics-sidecar`; memory limit 1.5 / 2.5 / 3 Gi; no Service, because workers only talk out to Redis |
+| HorizontalPodAutoscaler | one per worker Deployment, same names | CPU of the `worker` container (not the sidecar) at 60%, min 1, max 6 for `smollm2-135m` and 2 for the others; scale-down after 60 s |
 | Deployment | `redis` | 1 replica, `hostPath` volume |
 | Service (ClusterIP) | `redis` | port 6379, reachable in-cluster as `redis` |
 | Deployment | `dashboard` | 1 replica |
 | Service (NodePort) | `dashboard` | port 8000 → nodePort **30090** |
-| ConfigMap | `llm-config` | `REDIS_URL`, `REQUEST_TIMEOUT_S`, `MODEL`, etc. |
+| ConfigMap | `llm-config` | `REDIS_URL`, `REQUEST_TIMEOUT_S` |
+
+One file per piece (`k8s/redis.yaml`, `k8s/gateway.yaml`, `k8s/worker-<model>.yaml`, ...); `kubectl apply -f k8s/` applies them all. The worker Deployments have no `replicas:` field, so re-applying doesn't reset what the HPA chose.
 
 ### Docker images
 
 We push four images of our own to Docker Hub. Each one contains its own folder plus `shared/`, so **build from the repo root** with `-f <folder>/Dockerfile .`.
 
-| Image | Dockerfile | Code inside | Base and heavy parts | Size |
+| Image | Dockerfile | Code inside | Base and heavy parts | Download |
 |---|---|---|---|---|
-| `<user>/llm-gateway` | `gateway/Dockerfile` | `gateway/` (FastAPI app, templates, CSS), `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~260 MB |
-| `<user>/llm-worker` | `worker/Dockerfile` | `worker/worker.py`, `shared/` | `python:3.12-slim` + CPU-only torch, transformers, **model weights downloaded at build time** | ~1.5 GB |
-| `<user>/llm-sidecar` | `sidecar/Dockerfile` | `sidecar/sidecar.py`, `shared/` | `python:3.12-slim` + redis-py, psutil | ~150 MB |
-| `<user>/llm-dashboard` | `dashboard/Dockerfile` | `dashboard/`, `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~200 MB |
+| `h1tenm/llm-gateway` | `gateway/Dockerfile` | `gateway/` (FastAPI app, templates, CSS), `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
+| `h1tenm/llm-worker` | `worker/Dockerfile` | `worker/`, `shared/` | `python:3.12-slim` + CPU-only torch, transformers, **the weights of all three models, downloaded at build time** | ~1.9 GB (3.4 GB unpacked) |
+| `h1tenm/llm-sidecar` | `sidecar/Dockerfile` | `sidecar/sidecar.py`, `shared/` | `python:3.12-slim` + redis-py, psutil | ~55 MB |
+| `h1tenm/llm-dashboard` | `dashboard/Dockerfile` | `dashboard/`, `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
+
+**`scripts/build_and_push.sh`** builds all four, pushes them, and writes the new tag into `k8s/*.yaml`.
 
 - **Not pushed:** Redis uses the official `redis:7` image. The fake worker (`worker/Dockerfile.fake`) is only for Docker Compose.
-- **Tags:** the git short hash (`git rev-parse --short HEAD`), never `latest`, so Kubernetes actually pulls new versions. The tag goes in the `k8s/*.yaml` manifests.
-- **Local run:** `docker-compose.yml` builds the same Dockerfiles and runs everything except Kubernetes and the HPA. Right now: Redis, gateway, fake worker.
+- **Tags:** the git short hash (`git rev-parse --short HEAD`), plus `-dirty` if there were uncommitted changes; never `latest`, so Kubernetes actually pulls new versions. The tag goes in the `k8s/*.yaml` manifests.
+- **Local run:** `docker-compose.yml` builds the same Dockerfiles and runs everything except Kubernetes and the HPA. It runs Redis, the gateway, one real worker per model, a sidecar next to each, and the dashboard. The fake worker is under the `fake` profile.
 
 > **Mac gotcha:** Macs with Apple Silicon build `arm64` images, which won't run on the `amd64` VM. Build images **on the VM** (we work there through VS Code anyway). If you do build on the Mac, use `docker buildx build --platform linux/amd64`.
 
-**VM size:** one VM can only fit about `vCPUs − 1` worker pods. An `e2-standard-4` fits about 3, enough for development. For the autoscaling demo, resize to `e2-standard-8` (about 6–7 workers). See [SETUP.md](../SETUP.md).
+**VM size:** each worker pod requests one whole CPU, and Kubernetes itself takes about 1. An `e2-standard-4` fits about 2 workers, enough for development. The demo (1 worker per model always on, `smollm2-135m` scaling to 6) needs about 12 CPUs: resize to `e2-standard-16`. See [DEMO.md](../DEMO.md).
 
 ---
 
@@ -397,15 +423,18 @@ We push four images of our own to Docker Hub. Each one contains its own folder p
 llm-inference-stack/
 ├── CLAUDE.md               context for Claude Code sessions
 ├── SETUP.md                GCP SDK, VM, VS Code Remote-SSH, Docker, Kubernetes install
+├── DEMO.md                 demo-day steps: bigger VM, deploy, the demo script, troubleshooting
 ├── docs/DESIGN.md          this file
-├── shared/schema.py        model catalog, limits, Job/Result models, Redis key names (metric events: TODO)
+├── shared/                 schema.py (model catalog, limits, Job/Result, metric events, Redis key names),
+│                           metrics.py (emit(): append an event to /shared/events.jsonl)
 ├── gateway/                app.py (web pages), auth.py, keys.py, chat.py (/v1 API), db.py, templates/, static/, Dockerfile
-├── worker/                 fake_worker.py + Dockerfile.fake (echo replies, no model); later worker.py, bench.py, Dockerfile
+├── worker/                 jobloop.py (shared loop), worker.py (transformers), download_models.py, Dockerfile;
+│                           fake_worker.py + Dockerfile.fake (echo replies, no model)
 ├── sidecar/                sidecar.py + Dockerfile
-├── dashboard/              FastAPI app + Dockerfile
-├── k8s/                    all manifests
-├── loadtest/               script that fires concurrent chats and records latency
-├── scripts/test_api_key.py checks that an API key works end to end (standard library only)
+├── dashboard/              app.py (JSON + CSV), static/ (page, CSS, JS), Dockerfile
+├── k8s/                    all manifests: namespace, config, redis, gateway, dashboard, one worker file per model
+├── loadtest/loadtest.py    simulated users chatting at once (standard library only), writes a CSV
+├── scripts/                test_api_key.py (9 checks on a key), build_and_push.sh, TESTING.md (test guide)
 └── docker-compose.yml      everything (minus Kubernetes and the HPA) for a local run
 ```
 
@@ -441,6 +470,6 @@ Most of the code can be generated. The time goes into getting things running and
 
 ## 10. Decide as we go
 
-- **Model size:** decide after the benchmark (135M vs 360M vs 0.5B).
+- **Model size:** decided: all three are in the catalog. `smollm2-135m` is used for the autoscaling demo (fastest), `qwen2.5-0.5b` for showing conversation memory (best replies).
 - **Streaming:** only if day 4 finishes early.
 - **Single node vs. adding a second node:** single node unless we have spare time.

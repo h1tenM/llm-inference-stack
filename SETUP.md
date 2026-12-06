@@ -193,13 +193,15 @@ kubectl top nodes              # shows CPU/memory (metrics-server works)
 
 Before Kubernetes, run the app with Docker Compose. From the repo root:
 ```bash
-docker compose up --build -d      # start Redis + gateway + fake worker (rebuild after code changes)
+docker compose up --build -d      # Redis, gateway, one worker per model, sidecars, dashboard (rebuild after code changes)
 docker compose ps                 # all should be "Up"
 docker compose logs -f gateway    # watch logs (Ctrl+C to stop watching)
 docker compose exec redis redis-cli   # look inside Redis
 docker compose down               # stop; data stays in the redis-data volume
 ```
-Open the web page from your laptop: in VS Code, **Ports** tab (next to Terminal) → **Forward a Port** → `8000`, then browse to http://localhost:8000. Sign up, create an API key, and try the API from the VM terminal:
+The first build takes a few minutes: the worker image downloads torch and the three models' weights (~3.4 GB). The three workers together use about 5 GB of RAM and, while generating, one CPU core each.
+
+Open the web page from your laptop: in VS Code, **Ports** tab (next to Terminal) → **Forward a Port** → `8000`, then browse to http://localhost:8000. The dashboard is on port `8001`. Sign up, create an API key, and try the API from the VM terminal:
 ```bash
 KEY=sk-...   # the key the page showed you
 curl -s localhost:8000/v1/chat -H "Authorization: Bearer $KEY" \
@@ -207,21 +209,27 @@ curl -s localhost:8000/v1/chat -H "Authorization: Bearer $KEY" \
 ```
 The containers have `restart: unless-stopped`, so they come back by themselves after the VM restarts (Docker starts at boot).
 
+Stop Compose (`docker compose stop`) before deploying to Kubernetes on the same VM, or the two compete for CPU and RAM. More checks, including the load test, are in [scripts/TESTING.md](scripts/TESTING.md).
+
 ## 10. Getting our images into the cluster
 
 The four images we push, and what's in each, are listed in `docs/DESIGN.md` §6. Every Dockerfile copies `shared/`, so **build from the repo root** with `-f`.
 
-**Normal way (Docker Hub):**
+**Normal way (Docker Hub):** one script builds all four images, pushes them, and writes the new tag into `k8s/*.yaml`:
 ```bash
-TAG=$(git rev-parse --short HEAD)
-docker build -f gateway/Dockerfile -t <dockerhub-user>/llm-gateway:$TAG .
-docker push <dockerhub-user>/llm-gateway:$TAG
-# same for worker, sidecar, dashboard; then set the tag in k8s/*.yaml and run: kubectl apply -f k8s/
+docker login                      # once, as h1tenm (or set DOCKERHUB_USER=<you> for your own account)
+scripts/build_and_push.sh         # tag = git short SHA, plus "-dirty" if you have uncommitted changes
+kubectl apply -f k8s/
+```
+`NO_PUSH=1 scripts/build_and_push.sh` only builds. The script does by hand what you'd otherwise type four times:
+```bash
+docker build -f gateway/Dockerfile -t h1tenm/llm-gateway:$TAG .
+docker push h1tenm/llm-gateway:$TAG
 ```
 
 **Shortcut without pushing** (single node only): build with Docker, then copy the image into Kubernetes' containerd. In the manifest, set `imagePullPolicy: IfNotPresent`.
 ```bash
-docker save <dockerhub-user>/llm-gateway:$TAG | sudo ctr -n k8s.io images import -
+docker save h1tenm/llm-gateway:$TAG | sudo ctr -n k8s.io images import -
 ```
 
 ## 11. Day-to-day
@@ -232,13 +240,7 @@ gcloud compute instances start llm-dev --zone=us-central1-a
 gcloud compute instances stop  llm-dev --zone=us-central1-a     # stop when you're done; disk is still billed, compute isn't
 ```
 
-**Bigger VM for the autoscaling demo** (more vCPUs means more worker pods fit):
-```bash
-gcloud compute instances stop llm-dev --zone=us-central1-a
-gcloud compute instances set-machine-type llm-dev --zone=us-central1-a --machine-type=e2-standard-8
-gcloud compute instances start llm-dev --zone=us-central1-a
-```
-The cluster comes back on its own after a restart. Check with `kubectl get nodes`.
+**Bigger VM for the autoscaling demo:** each worker pod needs a whole CPU, so an `e2-standard-4` fits only about 2. [DEMO.md](DEMO.md) step 1 resizes to `e2-standard-16`; the cluster comes back on its own after the restart. Check with `kubectl get nodes`.
 
 **Testing each other's deployments:** hit `http://<their-static-ip>:30080` (API) and `:30090` (dashboard) from anywhere.
 

@@ -1,0 +1,4 @@
+# torch is installed separately in worker/Dockerfile, from the CPU-only index.
+transformers==5.26.0
+redis==8.2.0
+pydantic==2.14.4

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -93,6 +93,11 @@ async def healthz():
 async def home(request: Request):
     user = await current_user(request)
     return RedirectResponse("/keys" if user else "/login", status_code=303)
+
+
+@app.get("/chat")
+async def chat_page():
+    return FileResponse(HERE / "static" / "chat.html")
 
 
 @app.get("/signup")

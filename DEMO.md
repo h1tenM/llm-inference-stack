@@ -95,9 +95,10 @@ kubectl exec -n llm deploy/redis -- redis-cli DEL metrics:events metrics:pods me
 
 Have these open:
 - the key page `http://<VM_IP>:30080` (logged in as `demo`)
+- the chat UI `http://<VM_IP>:30080/chat`
 - the dashboard `http://<VM_IP>:30090`
 - terminal 1 on the VM: `watch -n 2 kubectl get hpa,pods -n llm`
-- terminal 2 (laptop or VM) for curl and the load test, with your keys in variables:
+- terminal 2 (laptop or VM) for the load test (and backup curl commands), with your keys in variables:
   ```bash
   GW=http://<VM_IP>:30080
   K135=sk-...   K360=sk-...   KQWEN=sk-...   KOTHER=sk-...
@@ -109,17 +110,15 @@ Have these open:
 
 2. **Keys and models.** On the key page, create a key and pick a model. The full key is shown once; Redis stores only its hash.
 
-3. **A conversation with memory.** The model is stateless; the gateway sends the stored history with every job:
-   ```bash
-   curl -s $GW/v1/chat -H "Authorization: Bearer $KQWEN" -H "Content-Type: application/json" \
-     -d '{"message": "Hi! My name is Sam and I study cloud computing."}'
-   # copy the conversation_id from the reply, then:
-   curl -s $GW/v1/chat -H "Authorization: Bearer $KQWEN" -H "Content-Type: application/json" \
-     -d '{"conversation_id": "<id>", "message": "What is my name and what do I study?"}'
-   curl -s $GW/v1/conversations/<id> -H "Authorization: Bearer $KQWEN"      # the stored history
-   curl -s $GW/v1/conversations/<id> -H "Authorization: Bearer $KOTHER"     # another user: 404
-   ```
-   Same question to the smaller models (`$K135`, `$K360`) to compare quality and speed: the reply's `worker` and `latency_ms` show who answered and how long it took.
+3. *A conversation with memory (`/chat`).* Open `http://<VM_IP>:30080/chat` (or click *Chat* from the top bar):
+   - Paste `$KQWEN` into the API key box—the header chip and live `/v1/models` list confirm which model the key is scoped to.
+   - Click one of the example prompts or type `"Hi! My name is Sam and I study cloud computing."` Point out the wait timer and the `"Answered by <pod> (<model>)"` footer plus the session stats strip (tokens/sec, latency, worker pod).
+   - Send a follow-up (`"What is my name and what do I study?"`) to show multi-turn memory—the model is stateless, so the client/gateway sends stored conversation history on each turn.
+   - Click *New chat* and ask again to show a fresh `conversation_id` starts with zero history, or paste an invalid key to show the `401` JSON payload under *How this page talks to the API*.
+   - *(Optional terminal/isolation check via curl, or if testing user isolation:)*
+     ```bash
+     curl -s $GW/v1/conversations/<id> -H "Authorization: Bearer $KOTHER"   # another user: 404
+     ```
 
 4. **The dashboard.** Tiles, the Models table (one queue and one worker each), the Pods table (CPU about 0% when idle), recent activity.
 
@@ -141,6 +140,7 @@ Have these open:
 
 | Symptom | Check / fix |
 |---|---|
+| `/chat` returns 404 | `gateway` is running an older image tag without `/chat`; check `kubectl get deploy gateway -n llm -o wide` and apply the tag containing `gateway/static/chat.html`. |
 | A worker pod stays `Pending` | `kubectl describe pod -n llm <pod>` says "Insufficient cpu": the VM is too small. Resize (step 1) or lower `maxReplicas`. |
 | `ImagePullBackOff` | `kubectl describe pod -n llm <pod>`: wrong image tag in `k8s/*.yaml`, or the VM can't reach Docker Hub. |
 | HPA shows `<unknown>` | metrics-server isn't ready: wait a minute; `kubectl top pods -n llm` should work. |

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat · llm-inference-stack</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0e1830; --panel: #15234a; --field: #0e1a3a; --bot: #24376a;
+      --me: #2f6fed; --text: #eaf0ff; --muted: #9db0d6; --line: rgba(255, 255, 255, 0.09);
+      --err-bg: #4a2030; --err: #ffb4c0; --focus: #6aabf1;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; }
+    body { margin: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+           font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    a { color: var(--focus); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+    .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding-inline: 1rem; }
+    .topbar { border-bottom: 1px solid var(--line); }
+    .topbar .wrap { display: flex; justify-content: space-between; align-items: center; height: 3rem; }
+    .brand { font-weight: 650; }
+    nav { display: flex; gap: 1.25rem; }
+    main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.75rem; padding-block: 1rem; }
+
+    .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+             background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
+    .head { display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+            padding: 0.8rem 1rem; border-bottom: 1px solid var(--line); }
+    h1 { margin: 0; font-size: 1.05rem; font-weight: 650; }
+    .chip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.15rem 0.7rem; border-radius: 999px;
+            background: var(--field); border: 1px solid var(--line); font-size: 0.85rem; }
+    .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; display: inline-block; flex: none; }
+
+    .keyrow { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 1rem;
+              border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
+    input { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line);
+            border-radius: 8px; padding: 0.6rem 0.8rem; min-width: 0; }
+    input::placeholder { color: #6f83ad; }
+    .keyrow input { flex: 1; }
+
+    #log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.8rem; padding: 1rem; }
+    .empty { margin: auto; max-width: 30rem; text-align: center; color: var(--muted); }
+    .empty strong { display: block; margin-bottom: 0.25rem; color: var(--text); font-size: 1.25rem; font-weight: 650; }
+    .models, .suggest-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; margin-top: 1rem; }
+    .turn { max-width: 85%; }
+    .turn.user { align-self: flex-end; }
+    .bubble { padding: 0.6rem 0.9rem; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bot); }
+    .turn.bot .bubble { border-bottom-left-radius: 4px; }
+    .turn.user .bubble { background: var(--me); color: #fff; border-bottom-right-radius: 4px; }
+    .turn.error .bubble { background: var(--err-bg); color: var(--err); }
+    .turn.pending .bubble { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+    .meta { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.25rem; font-size: 0.78rem; color: var(--muted); }
+
+    .composer { display: flex; gap: 0.5rem; padding: 0.75rem 1rem; border-top: 1px solid var(--line); }
+    .composer input { flex: 1; }
+    button { font: inherit; font-weight: 600; border: 1px solid transparent; border-radius: 8px; padding: 0.6rem 1rem; cursor: pointer; }
+    #go { background: var(--me); color: #fff; }
+    #go:hover:not(:disabled) { background: #4a82f0; }
+    #new { background: transparent; color: var(--text); border-color: var(--line); }
+    #new:hover:not(:disabled) { background: var(--field); }
+    .suggest { font-size: 0.9rem; font-weight: 500; color: var(--text); background: var(--field); border-color: var(--line);
+               border-radius: 999px; padding: 0.35rem 0.8rem; }
+    .suggest:hover { background: var(--bot); }
+    button:disabled { opacity: 0.5; cursor: default; }
+
+    .stats { display: flex; justify-content: space-around; gap: 1rem; padding: 0.55rem 1rem; text-align: center;
+             border-top: 1px solid var(--line); }
+    .stats b { display: block; font-size: 1.1rem; font-weight: 650; line-height: 1.2; }
+    .stats span { font-size: 0.75rem; color: var(--muted); }
+
+    details { color: var(--muted); font-size: 0.9rem; }
+    summary { cursor: pointer; }
+    .label { margin: 0.75rem 0 0.25rem; font-size: 0.8rem; }
+    pre { margin: 0; padding: 0.75rem 1rem; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+          background: var(--field); color: #cfe0ff; border: 1px solid var(--line); border-radius: 8px; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap">
+      <span class="brand">llm-inference-stack</span>
+      <nav>
+        <a id="keysLink" target="_blank" rel="noopener">API keys</a>
+        <a id="dashLink" target="_blank" rel="noopener">Live metrics</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="panel">
+      <div class="head">
+        <h1>Chat with your model</h1>
+        <span id="who" class="chip" hidden><span class="dot"></span><span id="whoName"></span></span>
+      </div>
+
+      <label class="keyrow">API key
+        <input id="key" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
+      </label>
+
+      <div id="log" role="log" aria-live="polite">
+        <div id="empty" class="empty">
+          <strong>Ask the model anything</strong>
+          Paste your API key above. The key decides which model answers.
+          <div id="models" class="models"></div>
+          <div id="suggest" class="suggest-row"></div>
+        </div>
+      </div>
+
+      <form id="send" class="composer">
+        <input id="msg" placeholder="Type a message" maxlength="4000" autocomplete="off" aria-label="Message">
+        <button id="go">Send</button>
+        <button id="new" type="button">New chat</button>
+      </form>
+
+      <div id="stats" class="stats" hidden>
+        <div><b id="sReplies">0</b><span>replies</span></div>
+        <div><b id="sTokens">0</b><span>tokens generated</span></div>
+        <div><b id="sAvg">0 s</b><span>average response</span></div>
+        <div><b id="sWorkers">0</b><span>workers seen</span></div>
+      </div>
+    </section>
+
+    <details>
+      <summary>How this page talks to the API</summary>
+      <div class="label">Request</div>
+      <pre id="curl"></pre>
+      <div class="label">Last response</div>
+      <pre id="raw">Send a message to see the API's response here.</pre>
+    </details>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const log = $("log"), keyBox = $("key"), msgBox = $("msg"), go = $("go"), newBtn = $("new");
+    const empty = $("empty"), who = $("who");
+
+    // When the gateway serves this page, link to its own host. Anywhere else (a preview, say), use the VM.
+    const VM = "34.56.117.112";
+    const host = location.port === "30080" ? location.hostname : VM;
+    $("keysLink").href = `http://${host}:30080/keys`;
+    $("dashLink").href = `http://${host}:30090/`;
+    $("curl").textContent =
+      `curl -s http://${host}:30080/v1/chat \\\n  -H "Authorization: Bearer $KEY" \\\n` +
+      `  -H "Content-Type: application/json" \\\n  -d '{"message": "What is a Kubernetes pod?"}'`;
+
+    // The same colors the dashboard uses for each model.
+    const MODEL_COLORS = { "smollm2-135m": "#338ced", "smollm2-360m": "#e76624", "qwen2.5-0.5b": "#00a888" };
+    const colorOf = (model) => MODEL_COLORS[model] || "var(--muted)";
+    const hfIds = {};            // model name -> Hugging Face ID, filled from /v1/models
+    const SUGGESTIONS = ["What is a Kubernetes pod?", "Explain a message queue in one sentence.", "Write a haiku about the cloud."];
+    const stats = { replies: 0, tokens: 0, ms: 0, workers: new Set() };
+    let conversationId = null;   // set by the first reply, sent with every later message
+
+    // Everything from the server goes in with textContent, never innerHTML.
+    function addTurn(kind, text, meta, model) {
+      const turn = document.createElement("div");
+      turn.className = "turn " + kind;
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = text;
+      turn.append(bubble);
+      if (meta) {
+        const m = document.createElement("div");
+        m.className = "meta";
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        dot.style.background = colorOf(model);
+        m.append(dot, meta);
+        turn.append(m);
+      }
+      log.append(turn);
+      log.scrollTop = log.scrollHeight;
+      return turn;
+    }
+
+    function setBusy(on) {
+      go.disabled = on;
+      newBtn.disabled = on;
+    }
+
+    function updateStats(data) {
+      stats.replies += 1;
+      stats.tokens += data.completion_tokens;
+      stats.ms += data.latency_ms;
+      stats.workers.add(data.worker);
+      $("sReplies").textContent = stats.replies;
+      $("sTokens").textContent = stats.tokens;
+      $("sAvg").textContent = (stats.ms / stats.replies / 1000).toFixed(1) + " s";
+      $("sWorkers").textContent = stats.workers.size;
+      $("stats").hidden = false;
+    }
+
+    // The hosted models, read from the API (a built-in list if the call fails).
+    async function showModels() {
+      let models = Object.keys(MODEL_COLORS).map((id) => ({ id }));
+      try {
+        const res = await fetch("/v1/models");
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.models)) models = data.models;
+        }
+      } catch (err) { /* keep the built-in list */ }
+      for (const m of models) {
+        hfIds[m.id] = m.hf_model || "";
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.title = m.hf_model || "";
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        dot.style.background = colorOf(m.id);
+        chip.append(dot, m.id);
+        $("models").append(chip);
+      }
+    }
+
+    for (const text of SUGGESTIONS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "suggest";
+      b.textContent = text;
+      b.addEventListener("click", () => { msgBox.value = text; $("send").requestSubmit(); });
+      $("suggest").append(b);
+    }
+    showModels();
+
+    keyBox.addEventListener("input", () => { who.hidden = true; });   // a new key may mean a new model
+
+    $("send").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = msgBox.value.trim(), key = keyBox.value.trim();
+      if (go.disabled || !text) return;
+      if (!key) {
+        keyBox.focus();
+        addTurn("error", "Paste your API key first. You can create one on the API keys page.");
+        return;
+      }
+      empty.remove();
+      addTurn("user", text);
+      msgBox.value = "";
+      setBusy(true);
+
+      const started = Date.now();
+      const pending = addTurn("bot pending", "Waiting for a worker… 0 s");
+      const tick = setInterval(() => {
+        pending.firstChild.textContent = `Waiting for a worker… ${Math.round((Date.now() - started) / 1000)} s`;
+      }, 1000);
+
+      try {
+        const body = { message: text };
+        if (conversationId) body.conversation_id = conversationId;
+        const res = await fetch("/v1/chat", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        pending.remove();
+        $("raw").textContent = `HTTP ${res.status}\n${JSON.stringify(data, null, 2)}`;
+        if (res.ok) {
+          conversationId = data.conversation_id;
+          addTurn("bot", data.reply,
+            `Answered by ${data.worker} (${data.model}) in ${(data.latency_ms / 1000).toFixed(1)} s, ` +
+            `${data.prompt_tokens} prompt + ${data.completion_tokens} new tokens`, data.model);
+          updateStats(data);
+          $("whoName").textContent = data.model;
+          who.title = hfIds[data.model] || "";
+          who.querySelector(".dot").style.background = colorOf(data.model);
+          who.hidden = false;
+        } else {
+          const detail = typeof data.detail === "string" ? data.detail : "The request failed.";
+          const hint = res.status === 401 ? " Copy the key again from the API keys page." : "";
+          addTurn("error", `${res.status}: ${detail}${hint}`);
+        }
+      } catch (err) {
+        pending.remove();
+        addTurn("error", "Could not reach the gateway: " + err.message);
+      } finally {
+        clearInterval(tick);
+        setBusy(false);
+        msgBox.focus();
+      }
+    });
+
+    newBtn.addEventListener("click", () => {
+      conversationId = null;
+      log.replaceChildren(empty);
+      msgBox.focus();
+    });
+  </script>
+</body>
+</html>

@@ -10,7 +10,7 @@ the HPA adds pods. Stop the test and they scale back down.
 
 Give --key more than once (keys for different models) to spread users across models.
 Prints a progress line every 10 s and a summary at the end, and writes one CSV row per
-request (for graphs in the report). Uses only the Python standard library.
+request (for graphs). Uses only the Python standard library.
 """
 
 import argparse

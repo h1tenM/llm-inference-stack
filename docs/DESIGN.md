@@ -368,7 +368,7 @@ A FastAPI app with no build step and no JavaScript framework (`dashboard/static/
 - **Last 20 minutes,** three small charts: worker pods per model, chat requests per minute, p95 chat latency
 - **Recent activity:** a table of the last 50 requests and jobs
 
-Plus `GET /api/summary` (all of the above as JSON), and `GET /export/events.csv` and `GET /export/pods.csv` (everything still in Redis) to make graphs for the report. It works in light and dark mode, and every chart has a table view.
+Plus `GET /api/summary` (all of the above as JSON), and `GET /export/events.csv` and `GET /export/pods.csv` (everything still in Redis) for making graphs. It works in light and dark mode, and every chart has a table view.
 
 ### Redis
 
@@ -396,14 +396,14 @@ One file per piece (`k8s/redis.yaml`, `k8s/gateway.yaml`, `k8s/worker-<model>.ya
 
 ### Docker images
 
-We push four images of our own to Docker Hub. Each one contains its own folder plus `shared/`, so **build from the repo root** with `-f <folder>/Dockerfile .`.
+The project builds four images of its own and pushes them to your Docker Hub account (`<user>`). Each one contains its own folder plus `shared/`, so **build from the repo root** with `-f <folder>/Dockerfile .`.
 
 | Image | Dockerfile | Code inside | Base and heavy parts | Download |
 |---|---|---|---|---|
-| `h1tenm/llm-gateway` | `gateway/Dockerfile` | `gateway/` (FastAPI app, templates, CSS), `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
-| `h1tenm/llm-worker` | `worker/Dockerfile` | `worker/`, `shared/` | `python:3.12-slim` + CPU-only torch, transformers, **the weights of all three models, downloaded at build time** | ~1.9 GB (3.4 GB unpacked) |
-| `h1tenm/llm-sidecar` | `sidecar/Dockerfile` | `sidecar/sidecar.py`, `shared/` | `python:3.12-slim` + redis-py, psutil | ~55 MB |
-| `h1tenm/llm-dashboard` | `dashboard/Dockerfile` | `dashboard/`, `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
+| `<user>/llm-gateway` | `gateway/Dockerfile` | `gateway/` (FastAPI app, templates, CSS), `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
+| `<user>/llm-worker` | `worker/Dockerfile` | `worker/`, `shared/` | `python:3.12-slim` + CPU-only torch, transformers, **the weights of all three models, downloaded at build time** | ~1.9 GB (3.4 GB unpacked) |
+| `<user>/llm-sidecar` | `sidecar/Dockerfile` | `sidecar/sidecar.py`, `shared/` | `python:3.12-slim` + redis-py, psutil | ~55 MB |
+| `<user>/llm-dashboard` | `dashboard/Dockerfile` | `dashboard/`, `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
 
 **`scripts/build_and_push.sh`** builds all four, pushes them, and writes the new tag into `k8s/*.yaml`.
 

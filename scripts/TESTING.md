@@ -126,7 +126,7 @@ The script builds the four images, pushes them to Docker Hub as `<your-dockerhub
 **Without a real model:** the fake worker echoes your message back instead of running a model, so you can work on the gateway, chat page or dashboard without building the 3.4 GB worker image. It serves the `smollm2-135m` queue, so use a `smollm2-135m` key:
 
 ```bash
-docker compose --profile fake up --build -d redis gateway gateway-sidecar dashboard fake-worker
+docker compose --profile fake up --build -d redis gateway gateway-sidecar dashboard fake-worker fake-worker-sidecar
 ```
 
 If the real workers are already running, `docker compose stop worker-smollm2-135m` first, or the two share that queue.

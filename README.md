@@ -51,10 +51,10 @@ python3 scripts/test_api_key.py sk-... --url http://<node>:30080         # 9 end
 python3 loadtest/loadtest.py --key sk-... --url http://<node>:30080 --users 12   # watch the HPA add workers
 ```
 
-This is a class project: plain HTTP, no rate limits, and no login on the dashboard. Don't expose it to the internet as is.
+It isn't hardened for production: plain HTTP, no rate limits, and no login on the dashboard. Don't expose it to the internet as is.
 
 ---
 
 More in [docs/DESIGN.md](docs/DESIGN.md) (architecture, API, configuration), [SETUP.md](SETUP.md) (VM and cluster) and [scripts/TESTING.md](scripts/TESTING.md).
 
-Built by Hiten Malhotra and Jay Shi as a final project for a cloud computing course. MIT License.
+Built by Hiten Malhotra and Jay Shi. MIT License.

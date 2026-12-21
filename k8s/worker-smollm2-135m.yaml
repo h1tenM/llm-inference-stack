@@ -23,7 +23,7 @@ spec:
           emptyDir: {}
       containers:
         - name: worker
-          image: h1tenm/llm-worker:03628e8-dirty
+          image: your-dockerhub-user/llm-worker:build-first   # set by scripts/build_and_push.sh
           env:
             - { name: MODEL, value: smollm2-135m }
           envFrom:
@@ -37,7 +37,7 @@ spec:
             exec: { command: ["test", "-f", "/tmp/ready"] }
             periodSeconds: 2
         - name: metrics-sidecar
-          image: h1tenm/llm-sidecar:03628e8-dirty
+          image: your-dockerhub-user/llm-sidecar:build-first   # set by scripts/build_and_push.sh
           env:
             - { name: ROLE, value: worker }
             - { name: MODEL, value: smollm2-135m }

@@ -277,7 +277,7 @@ gcloud compute firewall-rules delete llm-allow-nodeports
 | SSH stopped working after restarting the VM | The IP changed. Do step 3 and update `HostName`. |
 | `docker: permission denied` | You didn't log out and back in after `usermod -aG docker`. |
 | `kubeadm init` complains about the container runtime | Redo step 8b and confirm `SystemdCgroup = true`. |
-| Pod stuck in `ImagePullBackOff` | `kubectl describe pod -n llm <pod>`: wrong image name or tag in `k8s/*.yaml`, the image isn't public, or the VM can't reach Docker Hub. |
+| Pod stuck in `ImagePullBackOff` | `kubectl describe pod -n llm <pod>`. If the image is `your-dockerhub-user/...:build-first`, you haven't run `scripts/build_and_push.sh` yet (step 10). Otherwise: a wrong tag, the image isn't public, or the VM can't reach Docker Hub. |
 | Pod `exec format error` | The image was built for `arm64` (a plain `docker build` on an Apple Silicon Mac). Use `scripts/build_and_push.sh`, which builds for `amd64`. |
 | A worker pod stays `Pending` | `kubectl describe pod -n llm <pod>` says "Insufficient cpu": the VM is too small. Resize (step 11) or lower `maxReplicas`. |
 | `kubectl top` says metrics not available | Wait 1–2 minutes. Check the `--kubelet-insecure-tls` patch in step 8g was applied. |

@@ -63,7 +63,7 @@ function renderTiles(d) {
   const workers = d.pods.filter((p) => p.role === "worker").length;
   const tiles = [
     ["Queued jobs", num(queued), "waiting for a worker, right now"],
-    ["Worker pods", num(workers), `plus ${num(d.pods.length - workers)} gateway pods`],
+    ["Worker pods", num(workers), `plus ${num(d.pods.length - workers)} gateway pod${d.pods.length - workers === 1 ? "" : "s"}`],
     ["Requests per minute", num(L.requests_per_min, 1), "chat requests, last 5 min"],
     ["p95 chat latency", seconds(L.p95_latency_ms), `average ${seconds(L.avg_latency_ms)}, last 5 min`],
     ["Tokens per second", num(L.tokens_per_sec, 1), "per worker, last 5 min"],

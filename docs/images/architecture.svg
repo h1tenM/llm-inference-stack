@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 570" width="1000" height="570" role="img" aria-labelledby="title desc">
+  <title id="title">llm-inference-stack architecture</title>
+  <desc id="desc">Browsers and API clients reach two gateway pods on NodePort 30080. The gateway keeps accounts, keys and conversation history in Redis and puts each chat on a per-model job queue. Worker pods for three models take jobs from their own queue and push results back. A horizontal pod autoscaler per model scales the workers on CPU. Metrics sidecars ship events to Redis, and a dashboard on NodePort 30090 reads them.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .title { font-size: 15px; font-weight: 600; }
+    .sub { font-size: 12px; fill: #475569; }
+    .small { font-size: 11px; fill: #64748b; }
+    .caps { font-size: 11.5px; font-weight: 600; fill: #64748b; letter-spacing: 0.05em; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; font-weight: 600; }
+    .flow { stroke: #475569; stroke-width: 1.6; fill: none; }
+    .metrics { stroke: #94a3b8; stroke-width: 1.4; stroke-dasharray: 5 4; fill: none; }
+  </style>
+
+  <rect x="0.5" y="0.5" width="999" height="569" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <!-- Cluster -->
+  <rect x="235" y="28" width="745" height="484" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="6 5"/>
+  <text x="255" y="54" class="caps">KUBERNETES (KUBEADM) ON ONE GCP VM</text>
+
+  <!-- Clients -->
+  <rect x="30" y="100" width="170" height="60" rx="10" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="115" y="126" text-anchor="middle" class="title">Browser</text>
+  <text x="115" y="145" text-anchor="middle" class="sub">key page · /chat</text>
+
+  <rect x="30" y="190" width="170" height="60" rx="10" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="115" y="216" text-anchor="middle" class="title">API client</text>
+  <text x="115" y="235" text-anchor="middle" class="sub">curl · scripts · load test</text>
+
+  <rect x="30" y="392" width="170" height="62" rx="10" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="115" y="418" text-anchor="middle" class="title">Operator</text>
+  <text x="115" y="437" text-anchor="middle" class="sub">watches the metrics</text>
+
+  <!-- Gateway (two pods) -->
+  <rect x="276" y="106" width="175" height="140" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+  <rect x="270" y="100" width="175" height="140" rx="10" fill="#eff6ff" stroke="#60a5fa"/>
+  <text x="357" y="130" text-anchor="middle" class="title">Gateway ×2</text>
+  <text x="357" y="152" text-anchor="middle" class="sub">FastAPI</text>
+  <text x="357" y="170" text-anchor="middle" class="sub">accounts · API keys</text>
+  <text x="357" y="188" text-anchor="middle" class="sub">chat API · /chat page</text>
+  <rect x="292" y="205" width="130" height="22" rx="11" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="357" y="220" text-anchor="middle" class="small">metrics sidecar</text>
+
+  <!-- Redis -->
+  <path d="M525,100 V330 A90,14 0 0,0 705,330 V100" fill="#fff1f2" stroke="#fb7185"/>
+  <ellipse cx="615" cy="100" rx="90" ry="14" fill="#ffe4e6" stroke="#fb7185"/>
+  <text x="615" y="146" text-anchor="middle" class="title">Redis</text>
+  <text x="615" y="172" text-anchor="middle" class="sub">users · sessions</text>
+  <text x="615" y="191" text-anchor="middle" class="sub">API keys (hashed)</text>
+  <text x="615" y="210" text-anchor="middle" class="sub">conversation history</text>
+  <text x="615" y="229" text-anchor="middle" class="sub">one job queue per model</text>
+  <text x="615" y="248" text-anchor="middle" class="sub">results</text>
+  <text x="615" y="267" text-anchor="middle" class="sub">metrics</text>
+
+  <!-- Workers -->
+  <text x="870" y="72" text-anchor="middle" class="caps">WORKER PODS · CPU</text>
+
+  <rect x="790" y="93" width="170" height="78" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <rect x="785" y="88" width="170" height="78" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+  <circle cx="803" cy="113" r="5" fill="#338ced"/>
+  <text x="815" y="118" class="mono">smollm2-135m</text>
+  <text x="803" y="145" class="sub">1–6 pods</text>
+  <text x="943" y="145" text-anchor="end" class="small">+ sidecar</text>
+
+  <rect x="790" y="193" width="170" height="78" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <rect x="785" y="188" width="170" height="78" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+  <circle cx="803" cy="213" r="5" fill="#e76624"/>
+  <text x="815" y="218" class="mono">smollm2-360m</text>
+  <text x="803" y="245" class="sub">1–2 pods</text>
+  <text x="943" y="245" text-anchor="end" class="small">+ sidecar</text>
+
+  <rect x="790" y="293" width="170" height="78" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <rect x="785" y="288" width="170" height="78" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+  <circle cx="803" cy="313" r="5" fill="#00a888"/>
+  <text x="815" y="318" class="mono">qwen2.5-0.5b</text>
+  <text x="803" y="345" class="sub">1–2 pods</text>
+  <text x="943" y="345" text-anchor="end" class="small">+ sidecar</text>
+
+  <!-- Autoscaler -->
+  <rect x="785" y="430" width="170" height="52" rx="26" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="870" y="452" text-anchor="middle" class="title" style="font-size:13.5px">Autoscaler (HPA)</text>
+  <text x="870" y="470" text-anchor="middle" class="small">one per model, on CPU</text>
+  <path d="M955,456 H971 V127" class="flow"/>
+  <path d="M971,127 H963" class="flow" marker-end="url(#arrow)"/>
+  <path d="M971,227 H963" class="flow" marker-end="url(#arrow)"/>
+  <path d="M971,327 H963" class="flow" marker-end="url(#arrow)"/>
+
+  <!-- Dashboard -->
+  <rect x="270" y="392" width="175" height="62" rx="10" fill="#f5f3ff" stroke="#a78bfa"/>
+  <text x="357" y="418" text-anchor="middle" class="title">Dashboard</text>
+  <text x="357" y="437" text-anchor="middle" class="sub">live charts · CSV export</text>
+
+  <!-- Requests and jobs -->
+  <path d="M200,130 L268,147" class="flow" marker-end="url(#arrow)"/>
+  <path d="M200,220 L268,203" class="flow" marker-end="url(#arrow)"/>
+  <rect x="215" y="166" width="44" height="18" rx="4" fill="#ffffff"/>
+  <text x="237" y="179" text-anchor="middle" class="small">:30080</text>
+
+  <path d="M451,150 L523,150" class="flow" marker-end="url(#arrow)"/>
+  <text x="488" y="143" text-anchor="middle" class="small">job</text>
+  <path d="M525,190 L453,190" class="flow" marker-end="url(#arrow)"/>
+  <text x="488" y="207" text-anchor="middle" class="small">result</text>
+
+  <path d="M707,122 L783,122" class="flow" marker-end="url(#arrow)"/>
+  <text x="745" y="115" text-anchor="middle" class="small">job</text>
+  <path d="M783,140 L707,140" class="flow" marker-end="url(#arrow)"/>
+  <text x="745" y="156" text-anchor="middle" class="small">result</text>
+  <path d="M707,222 L783,222" class="flow" marker-end="url(#arrow)"/>
+  <path d="M783,240 L707,240" class="flow" marker-end="url(#arrow)"/>
+  <path d="M707,312 L783,312" class="flow" marker-end="url(#arrow)"/>
+  <path d="M783,330 L707,330" class="flow" marker-end="url(#arrow)"/>
+
+  <path d="M200,423 L268,423" class="flow" marker-end="url(#arrow)"/>
+  <rect x="215" y="398" width="44" height="18" rx="4" fill="#ffffff"/>
+  <text x="237" y="411" text-anchor="middle" class="small">:30090</text>
+
+  <path d="M615,345 V423 H447" class="flow" marker-end="url(#arrow)"/>
+  <text x="532" y="415" text-anchor="middle" class="small">reads metrics</text>
+
+  <!-- Metrics from sidecars -->
+  <path d="M422,222 L523,282" class="metrics" marker-end="url(#arrow-muted)"/>
+  <path d="M830,371 V395 H680 V344" class="metrics" marker-end="url(#arrow-muted)"/>
+
+  <!-- Legend -->
+  <path d="M255,543 H290" class="flow" marker-end="url(#arrow)"/>
+  <text x="300" y="547" class="small">requests and jobs</text>
+  <path d="M430,543 H465" class="metrics" marker-end="url(#arrow-muted)"/>
+  <text x="475" y="547" class="small">metrics shipped by the sidecars</text>
+</svg>

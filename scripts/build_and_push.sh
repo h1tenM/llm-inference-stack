@@ -5,16 +5,16 @@
 #   NO_PUSH=1 scripts/build_and_push.sh   build only
 #
 # Env:
-#   DOCKERHUB_USER   Docker Hub account to push to (default: h1tenm). Run `docker login` first.
+#   DOCKERHUB_USER   Docker Hub account to push to (required). Run `docker login` first.
 #   TAG              image tag (default: the git short SHA, plus "-dirty" if there are
 #                    uncommitted changes, so a tag always says which code is inside)
 #
-# Run it on the VM: images are built for linux/amd64, which is what the VM runs
-# (a Mac would build arm64 images by default, and those fail with "exec format error").
+# Images are built for linux/amd64, which is what a GCP VM runs. Building on an amd64
+# machine is fastest; on an Apple Silicon Mac it works too, but runs under emulation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-USER_NAME=${DOCKERHUB_USER:-h1tenm}
+USER_NAME=${DOCKERHUB_USER:?set DOCKERHUB_USER to your Docker Hub username}
 if [ -z "${TAG:-}" ]; then
   TAG=$(git rev-parse --short HEAD)
   [ -z "$(git status --porcelain)" ] || TAG="$TAG-dirty"
@@ -30,7 +30,9 @@ for name in gateway sidecar dashboard worker; do
 done
 
 # Point every manifest at the images just built.
-sed -i -E "s#image: [^ ]+/llm-(gateway|worker|sidecar|dashboard):[^ ]+#image: $USER_NAME/llm-\1:$TAG#" k8s/*.yaml
+# (-i.bak works with both GNU sed on Linux and BSD sed on macOS.)
+sed -i.bak -E "s#image: [^ ]+/llm-(gateway|worker|sidecar|dashboard):[^ ]+#image: $USER_NAME/llm-\1:$TAG#" k8s/*.yaml
+rm -f k8s/*.yaml.bak
 echo
 echo "k8s/*.yaml now use $USER_NAME/llm-*:$TAG"
 echo "Deploy with: kubectl apply -f k8s/"

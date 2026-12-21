@@ -8,27 +8,19 @@ A class project by two students: a small **self-hosted LLM hosting service**. A 
 
 ## Where things stand
 
-As of 2026-12-06:
+As of 2026-12-20:
 
-- **VM:** one VM (`llm-dev`, e2-standard-4, static IP 34.56.117.112) has completed SETUP.md through step 8: Docker 29, kubeadm/kubelet/kubectl v1.37.3, Flannel, metrics-server, control-plane taint removed. The other teammate's VM is not confirmed yet.
-- **All pieces are written and tested end to end** (2026-12-06), in Compose and on the VM's Kubernetes:
-  - **Gateway:** accounts, API keys, the chat API, and request metric events.
+- **Done and tested end to end**, in Docker Compose and on kubeadm on a GCP VM (an e2-standard-16 for the final demo):
+  - **Gateway:** accounts, API keys, the chat API, the `/chat` browser page, and request metric events.
   - **Worker** (`worker/worker.py`, transformers): three models (`smollm2-135m`, `smollm2-360m`, `qwen2.5-0.5b`). The fake worker shares `worker/jobloop.py` with it.
   - **Metrics:** the sidecar ships events from `/shared/events.jsonl` to Redis (`shared/metrics.py`); the dashboard reads them.
-  - **Load test:** `loadtest/loadtest.py`.
+  - **Load test:** `loadtest/loadtest.py`. **Key check:** `scripts/test_api_key.py` (9 PASS/FAIL checks, standard library only).
   - **Kubernetes:** manifests in `k8s/`, one worker Deployment and HPA per model.
-- **Images** are on Docker Hub as `h1tenm/llm-{gateway,worker,sidecar,dashboard}:03628e8-dirty`, pushed by `scripts/build_and_push.sh`, which also writes the tag into `k8s/*.yaml`. Rebuild and push after committing, so the tag names a real commit.
-- **Kubernetes test on llm-dev:** all 9 key checks pass through NodePort 30080 (also reachable on the external IP).
-  - The HPA scaled `smollm2-135m` from 1 to 2 pods under load and back to 1 about 60 s after the load stopped.
-  - A busy worker deleted mid-test finished its job first: 57 requests, 0 failed.
-  - Only about 2 workers fit on 4 vCPUs, so `worker-smollm2-360m` and `worker-qwen2-5-0-5b` are scaled to 0 there for now; `kubectl scale ... --replicas=1` brings one back.
-  - Compose is stopped (`docker compose stop`, volumes kept) so it doesn't compete with Kubernetes.
-- **Demo:** `DEMO.md`: resize to e2-standard-16, `kubectl apply -f k8s/`, demo script, troubleshooting. Test guide: `scripts/TESTING.md`.
-- **Benchmarks (1 core):** 135m about 11 tok/s, 360m about 5.5, qwen about 4.5. RAM per worker: about 0.9, 1.8 and 2.4 GB.
-- **Key check:** `python3 scripts/test_api_key.py sk-... [--url ...] [--other-key ...]` runs 9 PASS/FAIL checks against a gateway (standard library only, so it runs on the laptops too).
-- **Renamed 2026-12-03** from `chindian-infrence` to `llm-inference-stack` (files, GitHub repo `h1tenM/llm-inference-stack`, Compose project). GitHub redirects the old URL. Older clones should run `git remote set-url origin https://github.com/h1tenM/llm-inference-stack.git`.
-- **On GitHub:** PRs #1–#4 (shared, gateway, fake worker + Compose, key test script) are merged into `main`. The work above (worker, sidecar, dashboard, k8s, load test, demo docs) is not committed yet.
-- Update this section as milestones land.
+- **Tested results:** the HPA scaled `smollm2-135m` up under load and back down about 60 s after; a busy worker deleted mid-test finished its job first (57 requests, 0 failed).
+- **Benchmarks (1 core of an e2-standard-4):** 135m about 11 tok/s, 360m about 5.5, qwen about 4.5. RAM per worker: about 0.9, 1.8 and 2.4 GB.
+- **Images:** the tags in `k8s/*.yaml` (`h1tenm/llm-*:03628e8-dirty`) predate the `/chat` page and `DASHBOARD_URL`. Rebuild with `DOCKERHUB_USER=<user> scripts/build_and_push.sh` from a clean commit before deploying.
+- **Docs:** `README.md` (overview), `SETUP.md` (VM, cluster, deploy, sizing, troubleshooting), `scripts/TESTING.md` (tests), `docs/DESIGN.md` (architecture, contracts, config).
+- Update this section as things change.
 
 ## Context from the planning conversation
 
@@ -67,7 +59,7 @@ As of 2026-12-06:
 
 - Python 3.12, FastAPI, `redis` (redis-py, use `redis.asyncio` in FastAPI apps), Pydantic v2.
 - **`shared/schema.py` is the single source of truth** for Job, Result, and metric event models and Redis key names. Both gateway and worker import it. Any contract change goes in both `shared/schema.py` and `docs/DESIGN.md` §4.
-- Config comes from env vars (via a ConfigMap in k8s): `REDIS_URL`, `REQUEST_TIMEOUT_S`, and for workers `MODEL` (a name from `MODELS` in `shared/schema.py`, e.g. `smollm2-135m`; the Hugging Face ID is looked up there). Fixed limits (prompt tokens, history length, TTLs) are constants in `shared/schema.py`.
+- Config comes from env vars (via a ConfigMap in k8s): `REDIS_URL`, `REQUEST_TIMEOUT_S`, `DASHBOARD_URL` (the chat page's dashboard link: a full URL or `:port`), and for workers `MODEL` (a name from `MODELS` in `shared/schema.py`, e.g. `smollm2-135m`; the Hugging Face ID is looked up there). Fixed limits (prompt tokens, history length, TTLs) are constants in `shared/schema.py`. The full list is in `docs/DESIGN.md` §6 "Configuration". Compose's published ports come from `GATEWAY_PORT` and `DASHBOARD_PORT`. No IPs or hostnames in the code or docs; use `<VM_IP>` in examples.
 - k8s namespace `llm`. Manifests go in `k8s/`.
 - Docker images: `<dockerhub-user>/llm-{gateway,worker,sidecar,dashboard}`, tagged with the git short SHA, never `latest`. Every Dockerfile copies `shared/`, so build from the repo root: `docker build -f gateway/Dockerfile .`. The full list is in `docs/DESIGN.md` §6.
 - Keep things simple and readable. This is a class project; prefer the obvious solution over the clever one.

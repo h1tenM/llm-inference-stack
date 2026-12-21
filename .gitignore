@@ -2,3 +2,11 @@
 __pycache__/
 *.pyc
 .env
+
+# Load test output (loadtest.py writes it to the current folder)
+loadtest-*.csv
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store

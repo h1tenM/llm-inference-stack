@@ -4,7 +4,7 @@
 #   docker compose down              stop (data stays in the redis-data volume)
 #
 # Gateway: http://localhost:8000    Dashboard: http://localhost:8001
-# (on the VM: VS Code Ports tab -> forward 8000 and 8001)
+# Other ports: GATEWAY_PORT=9000 DASHBOARD_PORT=9001 docker compose up -d (or put them in .env)
 #
 # Each app container (gateway, workers) has a metrics sidecar next to it, like in a
 # Kubernetes pod: they share a /shared volume for the events file, the sidecar joins
@@ -53,10 +53,11 @@ services:
     restart: unless-stopped
     hostname: gateway
     ports:
-      - "8000:8000"
+      - "${GATEWAY_PORT:-8000}:8000"
     environment:
       REDIS_URL: *redis-url              # "redis" is the service name above
       REQUEST_TIMEOUT_S: "120"
+      DASHBOARD_URL: ":${DASHBOARD_PORT:-8001}"   # the chat page's "Live metrics" link: same host, this port
     volumes:
       - gateway-shared:/shared
     depends_on: [redis]
@@ -125,7 +126,7 @@ services:
       dockerfile: dashboard/Dockerfile
     restart: unless-stopped
     ports:
-      - "8001:8000"
+      - "${DASHBOARD_PORT:-8001}:8000"
     environment:
       REDIS_URL: *redis-url
     depends_on: [redis]

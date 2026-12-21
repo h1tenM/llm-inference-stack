@@ -4,17 +4,19 @@ How to check that everything works, from a quick key check to the autoscaling te
 
 Pick the gateway you're testing:
 
-| Where | Gateway (API + key page) | Dashboard |
+| Where | Gateway (key page, API, `/chat`) | Dashboard |
 |---|---|---|
-| Docker Compose on the VM | `http://localhost:8000` | `http://localhost:8001` |
+| Docker Compose | `http://localhost:8000` (or `$GATEWAY_PORT`) | `http://localhost:8001` (or `$DASHBOARD_PORT`) |
 | Kubernetes, from the VM | `http://localhost:30080` | `http://localhost:30090` |
 | Kubernetes, from anywhere | `http://<VM_IP>:30080` | `http://<VM_IP>:30090` |
 
-The port goes right after the IP: `http://34.56.117.112:30080/`, not `http://34.56.117.112/:30080`. To open a Compose port from your laptop, forward it in VS Code's **Ports** tab.
+The port goes right after the IP: `http://<VM_IP>:30080/`, not `http://<VM_IP>/:30080`. To open a Compose port on a VM from your laptop, forward it in VS Code's **Ports** tab or with `ssh -L 8000:localhost:8000 llm-dev`.
 
 ## 1. Get keys
 
-Open the gateway in a browser, sign up, and create a key for each model you want to test (each key is tied to one model). For check 3 in section 2, sign up a second user too and create one key for them.
+Open the gateway in a browser, sign up, and create a key for each model you want to test (each key is tied to one model). For the "another user" check in section 2, sign up a second user too and create one key for them.
+
+The quickest manual test is the chat page at `<gateway>/chat` (or **Chat** in the key page's top bar): paste a key and talk to its model. It shows which worker pod answered and how long it took, and *How this page talks to the API* shows the raw request and response.
 
 ```bash
 GW=http://localhost:8000          # or one of the other gateway addresses above
@@ -29,8 +31,8 @@ python3 scripts/test_api_key.py $K135 --url $GW --other-key $KOTHER
 
 It runs 9 checks and prints PASS or FAIL for each:
 
-- a bad key is rejected
-- `/v1/models` works
+- the gateway is up (`/healthz`)
+- a made-up key is rejected
 - the key can start a conversation, then continue it
 - the worker received the earlier messages
 - the history is stored
@@ -92,7 +94,7 @@ What to expect:
 
 Give `--key` more than once to spread users across models; each model has its own queue and its own HPA. Every request is also written to `loadtest-<time>.csv` for graphs.
 
-A pod that stays `Pending` means the VM is out of CPU: each worker needs one whole core. On an `e2-standard-4` only about two workers fit. That's fine for testing, but the demo needs a bigger VM (see [DEMO.md](../DEMO.md)).
+A pod that stays `Pending` means the VM is out of CPU: each worker needs one whole core. On an `e2-standard-4` only about two workers fit. That's fine for testing, but scaling to every worker needs a bigger VM (see [SETUP.md](../SETUP.md) step 11).
 
 **Graceful shutdown check:** during a load test, delete a busy worker:
 
@@ -115,16 +117,16 @@ This rebuilds and restarts what changed. If you rebuild only some services, run 
 **Kubernetes:**
 
 ```bash
-scripts/build_and_push.sh
+DOCKERHUB_USER=<your-dockerhub-user> scripts/build_and_push.sh
 kubectl apply -f k8s/
 ```
 
-The script builds the four images, pushes them to Docker Hub as `h1tenm/llm-*:<git sha>`, and updates the tags in `k8s/*.yaml`. Run `docker login` first. Then rerun sections 2 and 4.
+The script builds the four images, pushes them to Docker Hub as `<your-dockerhub-user>/llm-*:<git sha>`, and updates the tags in `k8s/*.yaml`. Run `docker login` first. Then rerun sections 2 and 4.
 
-To test without a real model (fast, no 2 GB image), run the fake worker, which echoes your message back:
+**Without a real model:** the fake worker echoes your message back instead of running a model, so you can work on the gateway, chat page or dashboard without building the 3.4 GB worker image. It serves the `smollm2-135m` queue, so use a `smollm2-135m` key:
 
 ```bash
-docker compose --profile fake up -d fake-worker
+docker compose --profile fake up --build -d redis gateway gateway-sidecar dashboard fake-worker fake-worker-sidecar
 ```
 
-It serves the `smollm2-135m` queue alongside the real worker.
+If the real workers are already running, `docker compose stop worker-smollm2-135m` first, or the two share that queue.

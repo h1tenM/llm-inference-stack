@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chat · llm-inference-stack</title>
+  <!-- Filled in by the gateway from its DASHBOARD_URL env var; empty hides the link. -->
+  <meta name="dashboard-url" content="{{ dashboard_url }}">
   <style>
     :root {
       color-scheme: dark;
@@ -86,8 +88,8 @@
     <div class="wrap">
       <span class="brand">llm-inference-stack</span>
       <nav>
-        <a id="keysLink" target="_blank" rel="noopener">API keys</a>
-        <a id="dashLink" target="_blank" rel="noopener">Live metrics</a>
+        <a href="/keys" target="_blank" rel="noopener">API keys</a>
+        <a id="dashLink" target="_blank" rel="noopener" hidden>Live metrics</a>
       </nav>
     </div>
   </header>
@@ -140,13 +142,16 @@
     const log = $("log"), keyBox = $("key"), msgBox = $("msg"), go = $("go"), newBtn = $("new");
     const empty = $("empty"), who = $("who");
 
-    // When the gateway serves this page, link to its own host. Anywhere else (a preview, say), use the VM.
-    const VM = "34.56.117.112";
-    const host = location.port === "30080" ? location.hostname : VM;
-    $("keysLink").href = `http://${host}:30080/keys`;
-    $("dashLink").href = `http://${host}:30090/`;
+    // The dashboard link comes from DASHBOARD_URL: a full URL, or just a port (":30090"),
+    // which means the dashboard is on the same host as this page.
+    const dashboardUrl = document.querySelector('meta[name="dashboard-url"]').content.trim();
+    if (dashboardUrl) {
+      $("dashLink").href = dashboardUrl.startsWith(":")
+        ? `${location.protocol}//${location.hostname}${dashboardUrl}/` : dashboardUrl;
+      $("dashLink").hidden = false;
+    }
     $("curl").textContent =
-      `curl -s http://${host}:30080/v1/chat \\\n  -H "Authorization: Bearer $KEY" \\\n` +
+      `curl -s ${location.origin}/v1/chat \\\n  -H "Authorization: Bearer $KEY" \\\n` +
       `  -H "Content-Type: application/json" \\\n  -d '{"message": "What is a Kubernetes pod?"}'`;
 
     // The same colors the dashboard uses for each model.
@@ -289,6 +294,8 @@
 
     newBtn.addEventListener("click", () => {
       conversationId = null;
+      Object.assign(stats, { replies: 0, tokens: 0, ms: 0, workers: new Set() });
+      $("stats").hidden = true;
       log.replaceChildren(empty);
       msgBox.focus();
     });

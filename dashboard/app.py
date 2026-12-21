@@ -2,7 +2,7 @@
 
     GET /                    the page (static/index.html; its script polls /api/summary every 3 s)
     GET /api/summary         everything the page shows, as JSON
-    GET /export/events.csv   every request and job event still in Redis (newest 20,000), for the report
+    GET /export/events.csv   every request and job event still in Redis (newest 20,000)
     GET /export/pods.csv     every CPU/memory sample still in Redis (newest 20,000)
     GET /healthz
 

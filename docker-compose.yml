@@ -4,7 +4,7 @@
 #   docker compose down              stop (data stays in the redis-data volume)
 #
 # Gateway: http://localhost:8000    Dashboard: http://localhost:8001
-# (on the VM: VS Code Ports tab -> forward 8000 and 8001)
+# Other ports: GATEWAY_PORT=9000 DASHBOARD_PORT=9001 docker compose up -d (or put them in .env)
 #
 # Each app container (gateway, workers) has a metrics sidecar next to it, like in a
 # Kubernetes pod: they share a /shared volume for the events file, the sidecar joins
@@ -53,10 +53,11 @@ services:
     restart: unless-stopped
     hostname: gateway
     ports:
-      - "8000:8000"
+      - "${GATEWAY_PORT:-8000}:8000"
     environment:
       REDIS_URL: *redis-url              # "redis" is the service name above
       REQUEST_TIMEOUT_S: "120"
+      DASHBOARD_URL: ":${DASHBOARD_PORT:-8001}"   # the chat page's "Live metrics" link: same host, this port
     volumes:
       - gateway-shared:/shared
     depends_on: [redis]
@@ -125,14 +126,15 @@ services:
       dockerfile: dashboard/Dockerfile
     restart: unless-stopped
     ports:
-      - "8001:8000"
+      - "${DASHBOARD_PORT:-8001}:8000"
     environment:
       REDIS_URL: *redis-url
     depends_on: [redis]
 
-  # Echo replies, no model: for working on the gateway without the big worker image.
-  # Off by default. Start it with: docker compose --profile fake up -d fake-worker
-  # It shares the smollm2-135m queue, so stop that worker first:
+  # Echo replies, no model: for working on the gateway or dashboard without the big worker image.
+  # Off by default. Run everything except the real workers with:
+  #   docker compose --profile fake up --build -d redis gateway gateway-sidecar dashboard fake-worker fake-worker-sidecar
+  # It shares the smollm2-135m queue, so if the real workers are running, stop that one first:
   #   docker compose stop worker-smollm2-135m
   fake-worker:
     profiles: [fake]
@@ -140,11 +142,24 @@ services:
       context: .
       dockerfile: worker/Dockerfile.fake
     restart: unless-stopped
+    hostname: fake-worker
     environment:
       REDIS_URL: *redis-url
       MODEL: smollm2-135m
       FAKE_DELAY_S: "1"
+    volumes:
+      - fake-worker-shared:/shared
     depends_on: [redis]
+
+  fake-worker-sidecar:
+    <<: *sidecar
+    profiles: [fake]
+    hostname: fake-worker
+    pid: "service:fake-worker"
+    environment: { REDIS_URL: *redis-url, ROLE: worker, MODEL: smollm2-135m }
+    volumes:
+      - fake-worker-shared:/shared
+    depends_on: [redis, fake-worker]
 
 volumes:
   redis-data:
@@ -152,3 +167,4 @@ volumes:
   worker-smollm2-135m-shared:
   worker-smollm2-360m-shared:
   worker-qwen2-5-0-5b-shared:
+  fake-worker-shared:

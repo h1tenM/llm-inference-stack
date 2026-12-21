@@ -1,37 +1,60 @@
 # llm-inference-stack
 
-Self-hosted LLM inference service: FastAPI gateway + Redis job queue + autoscaled CPU model workers on Kubernetes (kubeadm) on GCP Compute Engine. Users sign up on a web page, create API keys (each tied to one model), and chat over HTTP.
+A self-hosted LLM API on Kubernetes. Sign up, get an API key, and chat with small open models running on CPU. The workers scale up and down with load.
 
-Three small models run on CPU with Hugging Face `transformers`: `smollm2-135m`, `smollm2-360m`, `qwen2.5-0.5b`. A metrics sidecar in every pod feeds a live dashboard on its own port.
+![Architecture: gateway, Redis job queues, autoscaled model workers, metrics sidecars and a dashboard](docs/images/architecture.svg)
 
-- [docs/DESIGN.md](docs/DESIGN.md): architecture, contracts, Docker images, work split, plan
-- [SETUP.md](SETUP.md): gcloud, VM, VS Code Remote-SSH, Docker, Kubernetes, running locally, pushing images
-- [DEMO.md](DEMO.md): demo day, from a bigger VM to watching the workers autoscale
-- [scripts/TESTING.md](scripts/TESTING.md): how to test everything, including the load test
-- [CLAUDE.md](CLAUDE.md): context for Claude Code sessions
+## Features
 
-## Run it locally
+- Runs its own models: SmolLM2 (135M and 360M) and Qwen2.5 (0.5B) on CPU with Hugging Face `transformers`. No external inference API.
+- Sign-up page and API keys, each key tied to one model. Keys are stored as SHA-256 hashes and passwords with scrypt.
+- Conversations with memory. The gateway keeps the history in Redis, and other users can't read it.
+- One Redis job queue per model, so any gateway pod can take any request and any worker for that model can answer it.
+- A Kubernetes HPA per model adds worker pods under load. On scale-down a worker finishes its current reply before exiting, so no requests are dropped.
+- A metrics sidecar in every pod and a live dashboard: queue depth, latency, tokens/s, CPU and memory per pod, and CSV export.
+- A chat page for trying a key in the browser, plus a load test and an end-to-end API check that need nothing but Python.
+
+![What happens on one chat request](docs/images/request-flow.svg)
+
+## Setup
+
+With Docker Compose (no Kubernetes or autoscaling). The first build downloads torch and the three models, about 3.4 GB, and the three workers use about 5 GB of RAM.
 
 ```bash
+git clone https://github.com/h1tenM/llm-inference-stack.git
+cd llm-inference-stack
 docker compose up --build -d
 ```
 
-Then open http://localhost:8000 (on the VM: forward port 8000 in VS Code's Ports tab), sign up, create a key, and:
+Open http://localhost:8000, sign up and create a key. Then chat at http://localhost:8000/chat, or:
 
 ```bash
-curl -s localhost:8000/v1/chat -H "Authorization: Bearer sk-..." \
-  -H "Content-Type: application/json" -d '{"message": "hello"}'
+curl localhost:8000/v1/chat -H "Authorization: Bearer sk-..." \
+  -H "Content-Type: application/json" -d '{"message": "What is a Kubernetes pod?"}'
 ```
 
-To check a key end to end (bad key rejected, chat, follow-up, stored history, delete), run `python3 scripts/test_api_key.py sk-...`. Add `--url http://<VM_IP>:30080` for the Kubernetes deployment, and `--other-key` with another user's key to check they can't read the conversation. It needs only the Python standard library.
+Send the `conversation_id` from the reply with your next message to continue the conversation. The dashboard is at http://localhost:8001. To use other ports, set `GATEWAY_PORT` and `DASHBOARD_PORT`.
 
-The dashboard is at http://localhost:8001. The first reply from each model takes a few seconds; `smollm2-135m` is the fastest.
-
-## Run it on Kubernetes
+On Kubernetes (any cluster with metrics-server; [SETUP.md](SETUP.md) builds one on a GCP VM with kubeadm):
 
 ```bash
-scripts/build_and_push.sh     # build + push the images to Docker Hub, set their tag in k8s/*.yaml
+DOCKERHUB_USER=<you> scripts/build_and_push.sh   # build and push the images, set their tags in k8s/
 kubectl apply -f k8s/
 ```
 
-Gateway at `http://<VM_IP>:30080`, dashboard at `http://<VM_IP>:30090`. Load test: `python3 loadtest/loadtest.py --key sk-... --url http://<VM_IP>:30080`.
+The gateway is on port 30080 of the node and the dashboard on 30090. Each worker takes a full CPU core, so letting every model scale to its maximum needs about 12 vCPUs.
+
+To test it:
+
+```bash
+python3 scripts/test_api_key.py sk-... --url http://<node>:30080         # 9 end-to-end checks
+python3 loadtest/loadtest.py --key sk-... --url http://<node>:30080 --users 12   # watch the HPA add workers
+```
+
+It isn't hardened for production: plain HTTP, no rate limits, and no login on the dashboard. Don't expose it to the internet as is.
+
+---
+
+More in [docs/DESIGN.md](docs/DESIGN.md) (architecture, API, configuration), [SETUP.md](SETUP.md) (VM and cluster) and [scripts/TESTING.md](scripts/TESTING.md).
+
+Built by Hiten Malhotra and Jay Shi. MIT License.

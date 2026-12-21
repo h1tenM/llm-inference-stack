@@ -24,7 +24,7 @@ A small self-hosted LLM service, running on our own Kubernetes cluster on a GCP 
 ```mermaid
 flowchart LR
     C[Client / curl / browser] -->|"http://VM_IP:30080"| GW
-    D[Us, watching] -->|"http://VM_IP:30090"| DASH
+    D[Operator] -->|"http://VM_IP:30090"| DASH
 
     subgraph k8s [Kubernetes cluster on GCP VM]
         GW[Gateway pods<br/>FastAPI + sidecar]
@@ -55,7 +55,7 @@ Both public services are exposed as **NodePort** services on the VM's external I
 - **Redis for everything.** It's one stateful thing to run instead of a database plus a queue plus a metrics store.
 - **The gateway waits on a per-job result list (`BLPOP result:{job_id}`), not pub/sub.** With pub/sub, a result published before the gateway subscribes is lost. A list just waits until someone reads it.
 - **The HPA scales on CPU.** Each worker handles one job at a time, using ~100% CPU while generating and ~0% while idle, so average CPU tells us roughly how many workers are busy. This works with stock Kubernetes and metrics-server; nothing extra to install.
-- **Vanilla Kubernetes via `kubeadm`**, single node to start. We can join a second VM as a worker node later if there's time.
+- **Vanilla Kubernetes via `kubeadm`** on a single node. A second VM could join as a worker node, but one bigger VM gives the same result with much less networking setup.
 
 ---
 
@@ -67,7 +67,7 @@ Both public services are exposed as **NodePort** services on the VM's external I
 4. The gateway takes a **lock** on the conversation (`SET conv:{id}:lock NX EX 130`). If a request for this conversation is already in flight, it returns `409`.
 5. The gateway loads the stored history, builds a job (system prompt + history + new message, plus the key's model), and does `LPUSH queue:jobs:{model}`.
 6. The gateway waits on `BLPOP result:{job_id}` for up to **120 s**.
-7. A worker running that model does `BRPOP queue:jobs:{model}`, trims the history to fit the model's prompt limit (planned for `worker.py`; see below), generates a reply, and does `LPUSH result:{job_id}`.
+7. A worker running that model does `BRPOP queue:jobs:{model}`, trims the history to fit the model's prompt limit (see below), generates a reply, and does `LPUSH result:{job_id}`.
 8. The gateway gets the result, appends the user message and the reply to the history, releases the lock, and returns the reply.
 9. Both pods write an event line (request on the gateway, job on the worker). Their sidecars ship those to Redis, and the dashboard picks them up.
 
@@ -78,7 +78,7 @@ History is only saved **after** a successful reply. If something fails, the clie
 The model itself remembers nothing between requests. Every job carries the conversation so far, and the model reads it from scratch each time.
 
 - **Stored history (gateway, Redis):** `conv:{id}:msgs` keeps the newest **50 messages** of a conversation. It's deleted **24 h after the last reply**. `GET /v1/conversations/{id}` returns it.
-- **Prompt window (worker, planned):** the gateway sends the whole stored history in every job. The real `worker.py` (not written yet) will count tokens with the model's tokenizer and, if system prompt + history + new message is over **1024 tokens** (`MAX_PROMPT_TOKENS`), drop the oldest user/assistant turns until it fits, always keeping the system prompt and the new message. Only the prompt is trimmed, not the stored history. (SmolLM2 supports up to 8k tokens, but on one CPU core long prompts are slow.) `fake_worker.py` doesn't trim; it just echoes.
+- **Prompt window (worker):** the gateway sends the whole stored history in every job. `worker.py` counts tokens with the model's tokenizer and, if system prompt + history + new message is over **1024 tokens** (`MAX_PROMPT_TOKENS`), drops the oldest user/assistant turns until it fits, always keeping the system prompt and the new message. Only the prompt is trimmed, not the stored history. (SmolLM2 supports up to 8k tokens, but on one CPU core long prompts are slow.) `fake_worker.py` doesn't trim; it just echoes.
 - **Across conversations:** nothing is shared. Each conversation is independent, even for the same user. There's no long-term memory.
 - **Ownership:** a conversation belongs to the **user**, not to a key. See the next section.
 
@@ -156,7 +156,6 @@ curl -s $GW/v1/chat -H "Authorization: Bearer $KEY_SCRIPT" -H "Content-Type: app
 The job gets the stored history plus the new message, and `model` is taken from **the key used for this request**. So switching to a key with a different model switches the model for this and later replies, and keeps the whole history. Editing a key's model does the same thing. The response's `model` field shows which model answered.
 
 Things to know:
-- **Today this can't actually change the model:** `MODELS` has only `smollm2-135m`, so every key has that model. The code needs no change when a second model is added.
 - **The stored history doesn't record which model wrote each reply.** Messages are only `{"role", "content"}`. The new model sees earlier replies from another model as plain `assistant` messages.
 - **The lock is per conversation, not per key.** If two of Alice's keys send to the same conversation at the same moment, the second gets `409`.
 - **Deleting a key doesn't affect conversations.** They belong to the user, so her other keys can continue them.
@@ -220,6 +219,7 @@ These live in code in `shared/schema.py` as Pydantic models, so both sides impor
 | `POST /keys` | form fields `name`, `model` | creates a key; the page shows the full key **once** |
 | `POST /keys/{key_id}/edit` | form fields `name`, `model` | renames the key or changes its model |
 | `POST /keys/{key_id}/delete` | | deletes the key |
+| `GET /chat` | | HTML page to try an API key in the browser; it calls `/v1/chat` like any other client |
 | `GET /v1/models` | | `{"models": [{"id", "hf_model"}]}` |
 | `POST /v1/chat` | `{"conversation_id"?: str, "message": str, "max_new_tokens"?: int}` | `{"conversation_id", "model", "reply", "prompt_tokens", "completion_tokens", "worker", "latency_ms"}` |
 | `GET /v1/conversations/{id}` | | `{"conversation_id", "messages": [{"role", "content"}]}` |
@@ -248,7 +248,7 @@ Users sign up with a username and password on the web page, then manage their AP
 
 | Name in `MODELS` | Hugging Face model | Speed | RAM per worker | Good for |
 |---|---|---|---|---|
-| `smollm2-135m` | `HuggingFaceTB/SmolLM2-135M-Instruct` | ~11 tokens/s | ~0.9 GB | the autoscaling demo (fastest) |
+| `smollm2-135m` | `HuggingFaceTB/SmolLM2-135M-Instruct` | ~11 tokens/s | ~0.9 GB | load tests and autoscaling (fastest) |
 | `smollm2-360m` | `HuggingFaceTB/SmolLM2-360M-Instruct` | ~5.5 tokens/s | ~1.8 GB | a middle option |
 | `qwen2.5-0.5b` | `Qwen/Qwen2.5-0.5B-Instruct` | ~4.5 tokens/s | ~2.4 GB | the best replies; remembers the conversation best |
 
@@ -368,7 +368,7 @@ A FastAPI app with no build step and no JavaScript framework (`dashboard/static/
 - **Last 20 minutes,** three small charts: worker pods per model, chat requests per minute, p95 chat latency
 - **Recent activity:** a table of the last 50 requests and jobs
 
-Plus `GET /api/summary` (all of the above as JSON), and `GET /export/events.csv` and `GET /export/pods.csv` (everything still in Redis) to make graphs for the report. It works in light and dark mode, and every chart has a table view.
+Plus `GET /api/summary` (all of the above as JSON), and `GET /export/events.csv` and `GET /export/pods.csv` (everything still in Redis) for making graphs. It works in light and dark mode, and every chart has a table view.
 
 ### Redis
 
@@ -390,20 +390,20 @@ Everything goes in the namespace `llm`. Manifests live in `k8s/`.
 | Service (ClusterIP) | `redis` | port 6379, reachable in-cluster as `redis` |
 | Deployment | `dashboard` | 1 replica |
 | Service (NodePort) | `dashboard` | port 8000 → nodePort **30090** |
-| ConfigMap | `llm-config` | `REDIS_URL`, `REQUEST_TIMEOUT_S` |
+| ConfigMap | `llm-config` | `REDIS_URL`, `REQUEST_TIMEOUT_S`, `DASHBOARD_URL` |
 
 One file per piece (`k8s/redis.yaml`, `k8s/gateway.yaml`, `k8s/worker-<model>.yaml`, ...); `kubectl apply -f k8s/` applies them all. The worker Deployments have no `replicas:` field, so re-applying doesn't reset what the HPA chose.
 
 ### Docker images
 
-We push four images of our own to Docker Hub. Each one contains its own folder plus `shared/`, so **build from the repo root** with `-f <folder>/Dockerfile .`.
+The project builds four images of its own and pushes them to your Docker Hub account (`<user>`). Each one contains its own folder plus `shared/`, so **build from the repo root** with `-f <folder>/Dockerfile .`.
 
 | Image | Dockerfile | Code inside | Base and heavy parts | Download |
 |---|---|---|---|---|
-| `h1tenm/llm-gateway` | `gateway/Dockerfile` | `gateway/` (FastAPI app, templates, CSS), `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
-| `h1tenm/llm-worker` | `worker/Dockerfile` | `worker/`, `shared/` | `python:3.12-slim` + CPU-only torch, transformers, **the weights of all three models, downloaded at build time** | ~1.9 GB (3.4 GB unpacked) |
-| `h1tenm/llm-sidecar` | `sidecar/Dockerfile` | `sidecar/sidecar.py`, `shared/` | `python:3.12-slim` + redis-py, psutil | ~55 MB |
-| `h1tenm/llm-dashboard` | `dashboard/Dockerfile` | `dashboard/`, `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
+| `<user>/llm-gateway` | `gateway/Dockerfile` | `gateway/` (FastAPI app, templates, CSS), `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
+| `<user>/llm-worker` | `worker/Dockerfile` | `worker/`, `shared/` | `python:3.12-slim` + CPU-only torch, transformers, **the weights of all three models, downloaded at build time** | ~1.9 GB (3.4 GB unpacked) |
+| `<user>/llm-sidecar` | `sidecar/Dockerfile` | `sidecar/sidecar.py`, `shared/` | `python:3.12-slim` + redis-py, psutil | ~55 MB |
+| `<user>/llm-dashboard` | `dashboard/Dockerfile` | `dashboard/`, `shared/` | `python:3.12-slim` + FastAPI, redis-py | ~60 MB |
 
 **`scripts/build_and_push.sh`** builds all four, pushes them, and writes the new tag into `k8s/*.yaml`.
 
@@ -413,7 +413,25 @@ We push four images of our own to Docker Hub. Each one contains its own folder p
 
 > **Mac gotcha:** Macs with Apple Silicon build `arm64` images, which won't run on the `amd64` VM. Build images **on the VM** (we work there through VS Code anyway). If you do build on the Mac, use `docker buildx build --platform linux/amd64`.
 
-**VM size:** each worker pod requests one whole CPU, and Kubernetes itself takes about 1. An `e2-standard-4` fits about 2 workers, enough for development. The demo (1 worker per model always on, `smollm2-135m` scaling to 6) needs about 12 CPUs: resize to `e2-standard-16`. See [DEMO.md](../DEMO.md).
+### Configuration
+
+Everything that changes between deployments is an environment variable (a ConfigMap in Kubernetes, `environment:` in Compose). Fixed limits (prompt tokens, history length, TTLs) are constants in `shared/schema.py`.
+
+| Variable | Used by | Default | What it does |
+|---|---|---|---|
+| `REDIS_URL` | all | `redis://localhost:6379/0` | where Redis is |
+| `REQUEST_TIMEOUT_S` | gateway | `120` | how long a chat waits for a worker before `504` |
+| `DASHBOARD_URL` | gateway | empty (link hidden) | the chat page's "Live metrics" link: a full URL, or just a port (`:30090`) for the same host as the gateway |
+| `MODEL` | worker, sidecar | `smollm2-135m` | which model from `MODELS` this worker runs |
+| `TORCH_THREADS` | worker | `1` | torch threads; keep it equal to the pod's CPU limit |
+| `FAKE_DELAY_S` | fake worker | `1` | pretend inference time |
+| `ROLE` | sidecar | `worker` | `gateway` or `worker`, shown on the dashboard |
+| `EVENTS_FILE` | gateway, worker, sidecar | `/shared/events.jsonl` | the metrics events file the sidecar tails |
+| `GATEWAY_PORT`, `DASHBOARD_PORT` | Compose only | `8000`, `8001` | the ports published on your machine |
+
+In Kubernetes the public ports are the `nodePort`s in `k8s/gateway.yaml` (30080) and `k8s/dashboard.yaml` (30090). If you change the dashboard's, change `DASHBOARD_URL` in `k8s/config.yaml` too.
+
+**VM size:** each worker pod requests one whole CPU, and Kubernetes itself takes about 1. An `e2-standard-4` fits about 2 workers, enough for development. Running every worker at its maximum (1 per model always on, `smollm2-135m` scaling to 6) needs about 12 CPUs: resize to `e2-standard-16`. See [SETUP.md](../SETUP.md) step 11.
 
 ---
 
@@ -421,13 +439,14 @@ We push four images of our own to Docker Hub. Each one contains its own folder p
 
 ```
 llm-inference-stack/
-├── CLAUDE.md               context for Claude Code sessions
-├── SETUP.md                GCP SDK, VM, VS Code Remote-SSH, Docker, Kubernetes install
-├── DEMO.md                 demo-day steps: bigger VM, deploy, the demo script, troubleshooting
+├── README.md               overview and quick start
+├── SETUP.md                GCP VM, Docker, Kubernetes install, deploy, VM sizing, troubleshooting
 ├── docs/DESIGN.md          this file
+├── docs/images/            the architecture diagrams in the README
 ├── shared/                 schema.py (model catalog, limits, Job/Result, metric events, Redis key names),
 │                           metrics.py (emit(): append an event to /shared/events.jsonl)
-├── gateway/                app.py (web pages), auth.py, keys.py, chat.py (/v1 API), db.py, templates/, static/, Dockerfile
+├── gateway/                app.py (web pages), auth.py, keys.py, chat.py (/v1 API), db.py,
+│                           templates/ (login, keys and chat pages), static/, Dockerfile
 ├── worker/                 jobloop.py (shared loop), worker.py (transformers), download_models.py, Dockerfile;
 │                           fake_worker.py + Dockerfile.fake (echo replies, no model)
 ├── sidecar/                sidecar.py + Dockerfile
@@ -440,11 +459,11 @@ llm-inference-stack/
 
 ---
 
-## 8. Who does what
+## 8. How the work was split
 
-The contracts in section 4 are the boundary between our halves. `fake_worker.py` lets the gateway be built and tested before the model works. Pushing a job into Redis by hand lets the worker be tested before the gateway exists.
+The contracts in section 4 were the boundary between the two halves. `fake_worker.py` let the gateway be built and tested before the model worked, and pushing a job into Redis by hand let the worker be tested before the gateway existed.
 
-| Person A: Gateway & Dashboard | Person B: Worker & Platform |
+| Gateway & Dashboard | Worker & Platform |
 |---|---|
 | Gateway API, key page, conversations, lock, timeout | Worker, model, benchmark, SIGTERM handling |
 | Gateway writes request events | Worker writes job events |
@@ -452,24 +471,12 @@ The contracts in section 4 are the boundary between our halves. `fake_worker.py`
 | Gateway + dashboard Dockerfiles and manifests | Worker + sidecar + Redis Dockerfiles and manifests, HPA |
 | | Load test script |
 
-**Both of us:** set up our own VM with [SETUP.md](../SETUP.md), write `shared/schema.py` together on day 1, and run integration and the demo together.
+## 9. What's missing
 
-## 9. Rough plan (about 5 days, no hard deadlines)
+Things we left out on purpose, and what we'd add next:
 
-Most of the code can be generated. The time goes into getting things running and fixing integration problems.
-
-1. **Day 1:** Both VMs set up (VS Code connected, Docker and Kubernetes running). `shared/schema.py` agreed. `docker-compose.yml` running the gateway against `fake_worker`.
-2. **Day 2:** Gateway feature-complete against the fake worker. Real worker generating replies, benchmark numbers in.
-3. **Day 3:** Everything running on Kubernetes on one VM: gateway, Redis, workers, NodePort reachable from our laptops. HPA in place.
-4. **Day 4:** Sidecar and dashboard working end to end. Load test showing workers scaling up and back down.
-5. **Day 5:** Buffer for bugs. Stretch goals if things are calm. Rehearse the demo.
-
-**Stretch goals (only after day 4 works):** streaming replies via SSE; joining a second VM as a worker node; a custom autoscaler that scales on queue length instead of CPU.
-
-**Demo:** start with 1 worker, open the dashboard, run the load test, and watch the queue grow and workers get added up to the max with latency recovering. Stop the load and watch workers scale back down without dropping in-flight requests. Then show a multi-turn conversation where the model remembers earlier messages.
-
-## 10. Decide as we go
-
-- **Model size:** decided: all three are in the catalog. `smollm2-135m` is used for the autoscaling demo (fastest), `qwen2.5-0.5b` for showing conversation memory (best replies).
-- **Streaming:** only if day 4 finishes early.
-- **Single node vs. adding a second node:** single node unless we have spare time.
+- **Production basics:** HTTPS, rate limits on sign-up, login and chat, and a login for the dashboard. Without them, don't expose a deployment to the internet; keep the firewall rule limited to your own IP.
+- **Streaming replies** via Server-Sent Events on the same `/v1/chat` endpoint.
+- **A queue-length autoscaler.** CPU works because each worker runs one job at a time, but queue depth would react faster.
+- **A second node.** Joining another VM with `kubeadm join` needs both VMs in the same VPC and firewall rules between them; one bigger VM was simpler.
+- **Surviving a crashed worker.** A job leaves the queue when a worker pops it. If that worker is killed without warning (not a normal scale-down), the request times out with `504`.

@@ -7,3 +7,5 @@ metadata:
 data:
   REDIS_URL: redis://redis:6379/0   # "redis" is the Service in redis.yaml
   REQUEST_TIMEOUT_S: "120"          # how long the gateway waits for a worker before answering 504
+  DASHBOARD_URL: ":30090"           # the chat page's "Live metrics" link: same host, the dashboard's
+                                    # nodePort (dashboard.yaml). Or a full URL, e.g. https://metrics.example.com

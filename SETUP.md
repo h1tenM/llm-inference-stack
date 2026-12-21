@@ -1,8 +1,6 @@
-# Setup: GCP VM + VS Code
+# Setup: GCP VM + Kubernetes
 
-Goal: each of us has our own GCP VM and edits code on it from VS Code on our laptop (Mac or Windows), with no browser SSH. The VM runs Docker and a single-node Kubernetes cluster.
-
-Steps 1–5 run **on your laptop**. Steps 6–10 run **on the VM** (in the VS Code terminal once you're connected).
+How to run the whole stack on one GCP Compute Engine VM, with Docker and a single-node Kubernetes cluster (kubeadm). Steps 1–5 create the VM and run **on your laptop** (Mac or Windows). From step 6 on, everything runs **on the VM**, and any Ubuntu amd64 machine works the same way.
 
 > **Windows note:** use **PowerShell**. Multi-line commands below use `\` at the end of a line. In PowerShell, replace it with a backtick `` ` ``, or put the whole command on one line.
 
@@ -37,26 +35,27 @@ gcloud compute instances create llm-dev \
   --tags=llm-node
 ```
 
-- `e2-standard-4` (4 vCPU, 16 GB) is plenty for development. Resize it for the load-test demo (step 11).
-- 50 GB of disk leaves room for torch-based Docker images, which are big.
+- `e2-standard-4` (4 vCPU, 16 GB) is plenty for development. To watch the autoscaler use all its workers, resize it later (step 11).
+- 50 GB of disk leaves room for the worker image, which is big (torch plus three models).
 
-Open the two ports our services use (gateway 30080, dashboard 30090):
+Open the two ports the services use (gateway 30080, dashboard 30090), **only to your own IP**. The app has no HTTPS, no rate limits and no login on the dashboard, so don't open it to the whole internet:
 ```bash
 gcloud compute firewall-rules create llm-allow-nodeports \
   --network=default --allow=tcp:30080,tcp:30090 \
-  --target-tags=llm-node --source-ranges=0.0.0.0/0
+  --target-tags=llm-node --source-ranges=<YOUR_IP>/32
 ```
-SSH (port 22) is already allowed by the default network.
+`curl -s https://ifconfig.me` prints your IP. SSH (port 22) is already allowed by the default network.
 
 ## 3. Make the external IP permanent
 
-By default the VM gets a new IP every time it starts, which breaks your SSH config. Keep the current IP for good:
+By default the VM gets a new IP every time it starts, which breaks your SSH config. Keep the current IP:
 ```bash
 gcloud compute instances describe llm-dev --zone=us-central1-a \
   --format="get(networkInterfaces[0].accessConfigs[0].natIP)"
 # copy the IP it prints, then:
 gcloud compute addresses create llm-dev-ip --region=us-central1 --addresses=<THAT_IP>
 ```
+A reserved IP is billed until you release it (step 12).
 
 ## 4. SSH key
 
@@ -76,48 +75,30 @@ Get-Content $HOME\.ssh\gcp_llm.pub
 
 Add the public key to the VM: **GCP Console → Compute Engine → VM instances → `llm-dev` → Edit → Security and access → SSH Keys → Add item.** Paste the whole `.pub` line, then click **Save**.
 
-## 5. Connect VS Code
+## 5. Connect
 
 Add this to your SSH config file. On Mac it's `~/.ssh/config`; on Windows it's `C:\Users\<you>\.ssh\config` (create the file if it doesn't exist, with no file extension).
 
-**Mac**
 ```
 Host llm-dev
     HostName <STATIC_IP>
     User yourname
     IdentityFile ~/.ssh/gcp_llm
 ```
-**Windows**
-```
-Host llm-dev
-    HostName <STATIC_IP>
-    User yourname
-    IdentityFile C:\Users\<you>\.ssh\gcp_llm
-```
+On Windows, use `IdentityFile C:\Users\<you>\.ssh\gcp_llm`.
 
-Test it from a terminal: `ssh llm-dev`. It should log you in. Type `exit`.
+Test it: `ssh llm-dev` should log you in.
 
-In VS Code:
-1. Install the **Remote - SSH** extension (by Microsoft).
-2. `Cmd/Ctrl+Shift+P` → **Remote-SSH: Connect to Host…** → `llm-dev` → platform **Linux**.
-3. You're now on the VM. The terminal (`` Ctrl+` ``) is a VM shell, and **File → Open Folder** browses the VM's files.
-4. Install the **Python** extension again on the remote side (VS Code will offer to).
+To edit code on the VM from VS Code, install the **Remote - SSH** extension, then `Cmd/Ctrl+Shift+P` → **Remote-SSH: Connect to Host…** → `llm-dev` → **Linux**. The terminal (`` Ctrl+` ``) is then a VM shell, and the **Ports** tab can forward the Docker Compose ports (8000, 8001) to your laptop.
 
 ---
 
 ## 6. Basics on the VM
 
 ```bash
-sudo apt-get update && sudo apt-get install -y git python3-venv python3-pip gh
-gh auth login          # pick GitHub.com → HTTPS → log in with browser/device code
-gh repo clone <owner>/llm-inference-stack
+sudo apt-get update && sudo apt-get install -y git python3
+git clone https://github.com/h1tenM/llm-inference-stack.git
 cd llm-inference-stack
-```
-
-**Claude Code on the VM** (it reads `CLAUDE.md` automatically):
-```bash
-curl -fsSL https://claude.ai/install.sh | bash
-claude
 ```
 
 ## 7. Docker
@@ -125,9 +106,9 @@ claude
 ```bash
 curl -fsSL https://get.docker.com | sh
 sudo usermod -aG docker $USER
-# then reconnect (close the VS Code remote window and reconnect) so the group change applies
+# then log out and back in (or reconnect VS Code) so the group change applies
 docker run --rm hello-world
-docker login           # Docker Hub account, for pushing our images
+docker login           # your Docker Hub account, for pushing the images (step 10)
 ```
 
 ## 8. Kubernetes (single node, kubeadm)
@@ -154,8 +135,7 @@ sudo sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/conf
 grep SystemdCgroup /etc/containerd/config.toml     # must say: true
 sudo systemctl restart containerd
 
-# 8c. kubeadm, kubelet, kubectl
-# We both use v1.37 (stable as of Dec 2026) so our clusters match.
+# 8c. kubeadm, kubelet, kubectl (we used v1.37, the stable release in Dec 2026)
 K8S=v1.37
 sudo apt-get install -y apt-transport-https ca-certificates curl gpg
 sudo mkdir -p -m 755 /etc/apt/keyrings
@@ -173,7 +153,7 @@ sudo chown $(id -u):$(id -g) $HOME/.kube/config
 # 8e. Pod network (Flannel)
 kubectl apply -f https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml
 
-# 8f. Single node: allow our pods to run on the control-plane node
+# 8f. Single node: allow pods to run on the control-plane node
 kubectl taint nodes --all node-role.kubernetes.io/control-plane-
 
 # 8g. metrics-server (the HPA needs it). The extra flag is needed on kubeadm clusters.
@@ -189,9 +169,9 @@ kubectl get pods -A            # everything Running
 kubectl top nodes              # shows CPU/memory (metrics-server works)
 ```
 
-## 9. Running locally with Docker Compose
+## 9. Run it with Docker Compose (optional)
 
-Before Kubernetes, run the app with Docker Compose. From the repo root:
+Compose runs the same system without Kubernetes and the autoscaler. It's the quickest way to try the app or work on the code. From the repo root:
 ```bash
 docker compose up --build -d      # Redis, gateway, one worker per model, sidecars, dashboard (rebuild after code changes)
 docker compose ps                 # all should be "Up"
@@ -201,38 +181,73 @@ docker compose down               # stop; data stays in the redis-data volume
 ```
 The first build takes a few minutes: the worker image downloads torch and the three models' weights (~3.4 GB). The three workers together use about 5 GB of RAM and, while generating, one CPU core each.
 
-Open the web page from your laptop: in VS Code, **Ports** tab (next to Terminal) → **Forward a Port** → `8000`, then browse to http://localhost:8000. The dashboard is on port `8001`. Sign up, create an API key, and try the API from the VM terminal:
+The gateway is on http://localhost:8000 and the dashboard on http://localhost:8001. To use other ports, set `GATEWAY_PORT` and `DASHBOARD_PORT` (in the shell or a `.env` file). Sign up, create an API key, and try it:
 ```bash
 KEY=sk-...   # the key the page showed you
 curl -s localhost:8000/v1/chat -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" -d '{"message": "hello"}'
 ```
-The containers have `restart: unless-stopped`, so they come back by themselves after the VM restarts (Docker starts at boot).
+The containers have `restart: unless-stopped`, so they come back by themselves after the VM restarts.
 
-Stop Compose (`docker compose stop`) before deploying to Kubernetes on the same VM, or the two compete for CPU and RAM. More checks, including the load test, are in [scripts/TESTING.md](scripts/TESTING.md).
+Stop Compose (`docker compose stop`) before deploying to Kubernetes on the same machine, or the two compete for CPU and RAM. More checks, including the load test, are in [scripts/TESTING.md](scripts/TESTING.md).
 
-## 10. Getting our images into the cluster
+## 10. Build and push the images
 
-The four images we push, and what's in each, are listed in `docs/DESIGN.md` §6. Every Dockerfile copies `shared/`, so **build from the repo root** with `-f`.
-
-**Normal way (Docker Hub):** one script builds all four images, pushes them, and writes the new tag into `k8s/*.yaml`:
+Kubernetes pulls four images: gateway, worker, sidecar and dashboard (`docs/DESIGN.md` §6 lists what's in each). One script builds them for `linux/amd64`, pushes them to your Docker Hub account, and writes the new tag into `k8s/*.yaml`:
 ```bash
-docker login                      # once, as h1tenm (or set DOCKERHUB_USER=<you> for your own account)
-scripts/build_and_push.sh         # tag = git short SHA, plus "-dirty" if you have uncommitted changes
+docker login
+DOCKERHUB_USER=<your-dockerhub-user> scripts/build_and_push.sh   # tag = git short SHA, plus "-dirty" if you have uncommitted changes
+```
+`NO_PUSH=1` only builds. Every Dockerfile copies `shared/`, so building by hand works from the repo root with `-f`:
+```bash
+docker build -f gateway/Dockerfile -t <your-dockerhub-user>/llm-gateway:$TAG .
+```
+
+**Shortcut without pushing** (single node only): build with Docker, copy the image into Kubernetes' containerd, and set `imagePullPolicy: IfNotPresent` in the manifest.
+```bash
+docker save <your-dockerhub-user>/llm-gateway:$TAG | sudo ctr -n k8s.io images import -
+```
+
+## 11. Deploy to Kubernetes
+
+```bash
 kubectl apply -f k8s/
+kubectl get pods -n llm -w   # Ctrl+C once everything is Running and READY
 ```
-`NO_PUSH=1 scripts/build_and_push.sh` only builds. The script does by hand what you'd otherwise type four times:
-```bash
-docker build -f gateway/Dockerfile -t h1tenm/llm-gateway:$TAG .
-docker push h1tenm/llm-gateway:$TAG
+The first time, pulling the worker image (~2 GB) takes a couple of minutes. You should end up with:
+
+```
+dashboard-...                1/1   Running
+gateway-...  (two of them)   2/2   Running     # gateway + metrics sidecar
+redis-...                    1/1   Running
+worker-qwen2-5-0-5b-...      2/2   Running     # worker + metrics sidecar
+worker-smollm2-135m-...      2/2   Running
+worker-smollm2-360m-...      2/2   Running
 ```
 
-**Shortcut without pushing** (single node only): build with Docker, then copy the image into Kubernetes' containerd. In the manifest, set `imagePullPolicy: IfNotPresent`.
-```bash
-docker save h1tenm/llm-gateway:$TAG | sudo ctr -n k8s.io images import -
-```
+The gateway (key page, API and `/chat`) is at `http://<STATIC_IP>:30080`, the dashboard at `http://<STATIC_IP>:30090`. `kubectl get hpa -n llm` should show `cpu: 0%/60%` for each worker after a minute (`<unknown>` means metrics-server isn't ready yet).
 
-## 11. Day-to-day
+The chat page's "Live metrics" link comes from `DASHBOARD_URL` in `k8s/config.yaml`: `":30090"` means "same host, port 30090". If you change the dashboard's `nodePort` in `k8s/dashboard.yaml`, change it there too, or set a full URL.
+
+**Make the VM big enough to autoscale.** Each worker pod uses one whole CPU core, and Kubernetes only starts a pod if a core is free:
+
+| What | CPU |
+|---|---|
+| Kubernetes itself (API server, etcd, DNS, metrics-server, Flannel) | ~1 |
+| Gateway ×2, Redis, dashboard, sidecars | ~0.5 |
+| One worker per model, always on (3 models) | 3 |
+| Room to scale: `smollm2-135m` up to 6 pods, the other two up to 2 each | +7 |
+| **Total** | **~11.5** |
+
+An `e2-standard-4` fits only about 2 workers (the rest stay `Pending`). Resize to `e2-standard-16` (16 vCPU, 64 GB) from your laptop:
+```bash
+gcloud compute instances stop llm-dev --zone=us-central1-a
+gcloud compute instances set-machine-type llm-dev --zone=us-central1-a --machine-type=e2-standard-16
+gcloud compute instances start llm-dev --zone=us-central1-a
+```
+The static IP stays the same and the cluster comes back by itself. If the resize fails with a quota error (new projects get about 24 vCPUs per region), use `e2-standard-8` and lower `maxReplicas` in `k8s/worker-smollm2-135m.yaml` to 3. Then run the load test in [scripts/TESTING.md](scripts/TESTING.md) §5 and watch the workers scale.
+
+## 12. Day-to-day and cleanup
 
 ```bash
 # from your laptop
@@ -240,9 +255,18 @@ gcloud compute instances start llm-dev --zone=us-central1-a
 gcloud compute instances stop  llm-dev --zone=us-central1-a     # stop when you're done; disk is still billed, compute isn't
 ```
 
-**Bigger VM for the autoscaling demo:** each worker pod needs a whole CPU, so an `e2-standard-4` fits only about 2. [DEMO.md](DEMO.md) step 1 resizes to `e2-standard-16`; the cluster comes back on its own after the restart. Check with `kubectl get nodes`.
+To remove the app but keep accounts and keys (Redis saves them in `/var/lib/llm-redis` on the VM):
+```bash
+kubectl delete -f k8s/
+sudo rm -rf /var/lib/llm-redis     # only if you also want to delete all accounts, keys and conversations
+```
 
-**Testing each other's deployments:** hit `http://<their-static-ip>:30080` (API) and `:30090` (dashboard) from anywhere.
+When you're completely done, delete the VM and release the IP, or both keep costing money:
+```bash
+gcloud compute instances delete llm-dev --zone=us-central1-a
+gcloud compute addresses delete llm-dev-ip --region=us-central1
+gcloud compute firewall-rules delete llm-allow-nodeports
+```
 
 ## Troubleshooting
 
@@ -251,10 +275,14 @@ gcloud compute instances stop  llm-dev --zone=us-central1-a     # stop when you'
 | `Permission denied (publickey)` | The username in `~/.ssh/config` must match the `-C yourname` from step 4. Check the key is saved on the VM (step 4, Console). |
 | VS Code connects but hangs on "Setting up SSH host" | Check `ssh llm-dev` works in a plain terminal first. Then **Remote-SSH: Kill VS Code Server on Host** and retry. |
 | SSH stopped working after restarting the VM | The IP changed. Do step 3 and update `HostName`. |
-| `docker: permission denied` | You didn't reconnect after `usermod -aG docker`. |
+| `docker: permission denied` | You didn't log out and back in after `usermod -aG docker`. |
 | `kubeadm init` complains about the container runtime | Redo step 8b and confirm `SystemdCgroup = true`. |
-| Pod stuck in `ImagePullBackOff` | Wrong image name or tag, or you built on a Mac (`arm64`). Build on the VM. |
-| Pod `exec format error` | Same thing: the image was built for `arm64`. |
+| Pod stuck in `ImagePullBackOff` | `kubectl describe pod -n llm <pod>`. If the image is `your-dockerhub-user/...:build-first`, you haven't run `scripts/build_and_push.sh` yet (step 10). Otherwise: a wrong tag, the image isn't public, or the VM can't reach Docker Hub. |
+| Pod `exec format error` | The image was built for `arm64` (a plain `docker build` on an Apple Silicon Mac). Use `scripts/build_and_push.sh`, which builds for `amd64`. |
+| A worker pod stays `Pending` | `kubectl describe pod -n llm <pod>` says "Insufficient cpu": the VM is too small. Resize (step 11) or lower `maxReplicas`. |
 | `kubectl top` says metrics not available | Wait 1–2 minutes. Check the `--kubelet-insecure-tls` patch in step 8g was applied. |
-| HPA shows `<unknown>` for CPU | The pod spec has no `resources.requests.cpu`, or metrics-server isn't ready yet. |
-| Can't reach `:30080` from the laptop | Check the firewall rule from step 2, that the VM has the `llm-node` tag, and `kubectl get svc -n llm`. |
+| HPA shows `<unknown>` for CPU | metrics-server isn't ready yet, or the pod spec has no `resources.requests.cpu`. |
+| Load test shows `504` errors | More users than the workers can serve in 120 s. Use fewer `--users` or a higher `maxReplicas`. |
+| Dashboard shows no pods | `kubectl logs -n llm deploy/gateway -c metrics-sidecar` (look for Redis errors). |
+| Can't reach `:30080` from the laptop | On the VM, does `curl localhost:30080/healthz` work? Then it's the firewall rule (is your IP still the same?) or the VM's `llm-node` tag (step 2). |
+| Everything is broken | `kubectl delete -f k8s/ && kubectl apply -f k8s/`. Accounts and keys survive (Redis data is in `/var/lib/llm-redis` on the VM). |

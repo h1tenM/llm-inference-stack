@@ -20,7 +20,7 @@ spec:
           emptyDir: {}
       containers:
         - name: gateway
-          image: h1tenm/llm-gateway:03628e8-dirty
+          image: your-dockerhub-user/llm-gateway:build-first   # set by scripts/build_and_push.sh
           ports:
             - containerPort: 8000
           envFrom:
@@ -38,7 +38,7 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 10
         - name: metrics-sidecar
-          image: h1tenm/llm-sidecar:03628e8-dirty
+          image: your-dockerhub-user/llm-sidecar:build-first   # set by scripts/build_and_push.sh
           env:
             - { name: ROLE, value: gateway }
           envFrom:

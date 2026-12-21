@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -21,6 +21,9 @@ from shared.schema import RequestEvent
 
 HERE = Path(__file__).parent
 POD = os.environ.get("HOSTNAME", "gateway")   # Kubernetes sets HOSTNAME to the pod name
+# Where the chat page's "Live metrics" link points: a full URL, or just a port (":30090")
+# for a dashboard on the same host as the gateway. Empty hides the link.
+DASHBOARD_URL = os.environ.get("DASHBOARD_URL", "")
 
 
 @asynccontextmanager
@@ -96,8 +99,9 @@ async def home(request: Request):
 
 
 @app.get("/chat")
-async def chat_page():
-    return FileResponse(HERE / "static" / "chat.html")
+async def chat_page(request: Request):
+    """A browser page to try an API key. It calls /v1/chat like any other client."""
+    return page(request, "chat.html", dashboard_url=DASHBOARD_URL)
 
 
 @app.get("/signup")
